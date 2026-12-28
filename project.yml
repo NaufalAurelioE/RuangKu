@@ -17,11 +17,15 @@ targets:
       path: RuangKu/Info.plist
       properties:
         CFBundleDisplayName: RuangKu
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: com.ruangku.app.gdrive
+            CFBundleURLSchemes:
+              - com.googleusercontent.apps.569116987138-er61i80ojdcv7522u8mg6k9cuo2u9rb1
         NSPhotoLibraryUsageDescription: "RuangKu memindai foto dan video secara lokal di iPhone kamu untuk menampilkan ukuran file, mengurutkan, dan membantu menghemat penyimpanan. Tidak ada data yang dikirim ke internet."
         NSPhotoLibraryAddUsageDescription: "RuangKu membutuhkan izin menyimpan hasil kompresi foto dan video ke galeri kamu."
     settings:
