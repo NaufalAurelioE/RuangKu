@@ -211,6 +211,251 @@ enum SortOrder: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Compression Settings & Presets
+
+enum CompressionPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case max720p
+    case balanced1080p
+    case keep4K
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .max720p: return "Max"
+        case .balanced1080p: return "Balanced"
+        case .keep4K: return "Keep 4K"
+        case .custom: return "Custom"
+        }
+    }
+
+    var subtitle: String? {
+        switch self {
+        case .max720p: return "720p"
+        case .balanced1080p: return "1080p"
+        case .keep4K: return nil
+        case .custom: return nil
+        }
+    }
+}
+
+enum TargetVideoResolution: String, CaseIterable, Identifiable, Codable, Sendable {
+    case keepOriginal
+    case res4K
+    case res1080p
+    case res720p
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .keepOriginal: return "Keep original"
+        case .res4K: return "4K (2160p)"
+        case .res1080p: return "1080p"
+        case .res720p: return "720p"
+        }
+    }
+
+    var maxLongEdge: CGFloat? {
+        switch self {
+        case .keepOriginal: return nil
+        case .res4K: return 3840
+        case .res1080p: return 1920
+        case .res720p: return 1280
+        }
+    }
+}
+
+enum TargetFrameRate: String, CaseIterable, Identifiable, Codable, Sendable {
+    case keepOriginal
+    case fps60
+    case fps30
+    case fps24
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .keepOriginal: return "Keep original"
+        case .fps60: return "60 fps"
+        case .fps30: return "30 fps"
+        case .fps24: return "24 fps"
+        }
+    }
+
+    var numericValue: Int? {
+        switch self {
+        case .keepOriginal: return nil
+        case .fps60: return 60
+        case .fps30: return 30
+        case .fps24: return 24
+        }
+    }
+}
+
+enum TargetVideoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
+    case hevc
+    case h264
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hevc: return "HEVC"
+        case .h264: return "H.264"
+        }
+    }
+}
+
+enum TargetPhotoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
+    case heic
+    case jpeg
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .heic: return "HEIC"
+        case .jpeg: return "JPEG"
+        }
+    }
+}
+
+enum TargetQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    case high
+    case medium
+    case low
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .high: return "High"
+        case .medium: return "Balanced"
+        case .low: return "Small"
+        }
+    }
+
+    /// Bits per pixel per frame baseline untuk HEVC
+    var hevcBitsPerPixel: Double {
+        switch self {
+        case .high: return 0.044
+        case .medium: return 0.026
+        case .low: return 0.015
+        }
+    }
+
+    var photoQuality: CGFloat {
+        switch self {
+        case .high: return 0.86
+        case .medium: return 0.72
+        case .low: return 0.56
+        }
+    }
+
+    var jpegQuality: CGFloat {
+        switch self {
+        case .high: return 0.90
+        case .medium: return 0.78
+        case .low: return 0.62
+        }
+    }
+}
+
+struct CompressionSettings: Codable, Equatable, Sendable {
+    var preset: CompressionPreset = .custom
+    var videoResolution: TargetVideoResolution = .keepOriginal
+    var videoFrameRate: TargetFrameRate = .keepOriginal
+    var videoCodec: TargetVideoCodec = .hevc
+    var videoQuality: TargetQuality = .high
+    var photoCodec: TargetPhotoCodec = .heic
+    var photoQuality: TargetQuality = .high
+    var autoDeleteOriginal: Bool = false
+    var minSavingsPercent: Int = 10
+    var safetyBufferGB: Double = 1.0
+
+    var effectiveVideoResolution: TargetVideoResolution {
+        switch preset {
+        case .max720p: return .res720p
+        case .balanced1080p: return .res1080p
+        case .keep4K: return .keepOriginal
+        case .custom: return videoResolution
+        }
+    }
+
+    var effectiveVideoFrameRate: TargetFrameRate {
+        switch preset {
+        case .max720p: return .fps30
+        case .balanced1080p: return .keepOriginal
+        case .keep4K: return .keepOriginal
+        case .custom: return videoFrameRate
+        }
+    }
+
+    var effectiveVideoCodec: TargetVideoCodec {
+        switch preset {
+        case .custom: return videoCodec
+        default: return .hevc
+        }
+    }
+
+    var effectiveVideoQuality: TargetQuality {
+        switch preset {
+        case .max720p: return .low
+        case .balanced1080p: return .medium
+        case .keep4K: return .high
+        case .custom: return videoQuality
+        }
+    }
+
+    var effectivePhotoCodec: TargetPhotoCodec {
+        switch preset {
+        case .custom: return photoCodec
+        default: return .heic
+        }
+    }
+
+    var effectivePhotoQuality: TargetQuality {
+        switch preset {
+        case .max720p: return .low
+        case .balanced1080p: return .medium
+        case .keep4K: return .high
+        case .custom: return photoQuality
+        }
+    }
+}
+
+enum CompressionRecordStatus: String, Codable, Sendable {
+    case completed
+    case pendingReview
+    case skipped
+    case failed
+}
+
+struct CompressionRecord: Identifiable, Codable, Sendable {
+    let id: UUID
+    let date: Date
+    let originalID: String
+    let newID: String?
+    let filename: String
+    let isVideo: Bool
+    let originalBytes: Int64
+    let compressedBytes: Int64?
+    var status: CompressionRecordStatus
+    let reason: String?
+
+    var savedBytes: Int64 {
+        guard let compressed = compressedBytes, status == .completed || status == .pendingReview else { return 0 }
+        return max(0, originalBytes - compressed)
+    }
+
+    var savedPercent: Int {
+        guard originalBytes > 0, savedBytes > 0 else { return 0 }
+        return Int((Double(savedBytes) / Double(originalBytes) * 100.0).rounded())
+    }
+}
+
 enum SizeFormat {
     private static let formatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -315,6 +560,62 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
     var formattedDateTime: String {
         guard let date = creationDate else { return "-" }
         return DateFormatHelper.longString(date)
+    }
+
+    /// Estimasi penghematan realistis berdasarkan preset saat ini (bukan angka palsu 98%).
+    func estimatedSavingsBytes(using settings: CompressionSettings) -> Int64? {
+        if isLivePhoto { return nil }
+        guard fileSize > 0 else { return nil }
+
+        if isVideo {
+            guard duration > 0, width > 0, height > 0 else { return nil }
+            let origLong = Double(max(width, height))
+            let origShort = Double(min(width, height))
+            var outLong = origLong
+            var outShort = origShort
+            if let maxEdge = settings.effectiveVideoResolution.maxLongEdge, origLong > maxEdge {
+                let scale = maxEdge / origLong
+                outLong = origLong * scale
+                outShort = origShort * scale
+            }
+            let srcFPS = Double(fps ?? 30)
+            let outFPS: Double
+            if let targetFPS = settings.effectiveVideoFrameRate.numericValue {
+                outFPS = min(srcFPS, Double(targetFPS))
+            } else {
+                outFPS = srcFPS
+            }
+            var bpp = settings.effectiveVideoQuality.hevcBitsPerPixel
+            if outFPS <= 32 { bpp *= 1.15 }
+            if settings.effectiveVideoCodec == .h264 { bpp *= 1.55 }
+            let estVideoBitrate = min(max(outLong * outShort * outFPS * bpp, 500_000), 45_000_000)
+            let estTotalBytes = Int64(((estVideoBitrate + 128_000) / 8.0) * duration)
+            let saved = fileSize - estTotalBytes
+            guard saved > 0 else { return 0 }
+            let pct = Double(saved) / Double(fileSize) * 100.0
+            return pct >= Double(settings.minSavingsPercent) ? saved : 0
+        } else {
+            let c = (codec ?? "").uppercased()
+            let quality = settings.effectivePhotoQuality
+            let targetHEIC = settings.effectivePhotoCodec == .heic
+            var factor: Double = 1.0
+            if targetHEIC {
+                if c == "JPEG" || c == "PNG" || c == "RAW" {
+                    factor = quality == .high ? 0.55 : (quality == .medium ? 0.40 : 0.28)
+                } else if c == "HEIC" {
+                    factor = quality == .high ? 0.88 : (quality == .medium ? 0.68 : 0.48)
+                } else {
+                    factor = 0.65
+                }
+            } else {
+                factor = quality == .high ? 0.90 : (quality == .medium ? 0.68 : 0.50)
+            }
+            let estSize = Int64(Double(fileSize) * factor)
+            let saved = fileSize - estSize
+            guard saved > 0 else { return 0 }
+            let pct = Double(saved) / Double(fileSize) * 100.0
+            return pct >= Double(settings.minSavingsPercent) ? saved : 0
+        }
     }
 
     func matchesCategory(_ category: MediaCategory) -> Bool {
