@@ -6,6 +6,7 @@ struct RootView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var selectedTab: AppTab = .report
     @State private var scrollFilter: MediaFilterState = MediaFilterState()
+    @State private var showQueueSheet: Bool = false
 
     var body: some View {
         ZStack {
@@ -19,6 +20,10 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             library.refreshAuthorization()
+        }
+        .sheet(isPresented: $showQueueSheet) {
+            CompressionQueueSheet()
+                .environmentObject(library)
         }
     }
 
@@ -39,17 +44,21 @@ struct RootView: View {
             case .scroll:
                 ScrollListView(filter: $scrollFilter)
             case .history:
-                PlaceholderTabView(
-                    icon: "clock.arrow.circlepath",
-                    title: "History & Cek Kualitas",
-                    subtitle: "Akan hadir di Milestone 4: riwayat penghematan dan perbandingan Asli vs Hasil Kompresi."
-                )
+                HistoryView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if library.isScanning {
+                if library.isCompressing {
+                    Button {
+                        showQueueSheet = true
+                    } label: {
+                        CompressionBannerView()
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                } else if library.isScanning {
                     ScanningBannerView(
                         text: library.scanStatusText,
                         current: library.scannedCount,
@@ -74,6 +83,162 @@ struct RootView: View {
                     .padding(.bottom, 6)
             }
         }
+    }
+}
+
+struct CompressionBannerView: View {
+    @EnvironmentObject private var library: LibraryStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if library.isQueuePaused {
+                    Image(systemName: "pause.circle.fill")
+                        .foregroundColor(Theme.screenshotColor)
+                } else {
+                    ProgressView()
+                        .tint(Theme.savings)
+                        .scaleEffect(0.8)
+                }
+                Text(library.isQueuePaused ? "Dijeda" : "Mengompres...")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.white)
+                Text(library.currentItemName)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(min(library.currentQueueIndex + 1, library.queueItems.count)) / \(library.queueItems.count)")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(Theme.savings)
+            }
+            ProgressView(value: min(max(library.currentItemProgress, 0), 1))
+                .tint(Theme.savings)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.savings.opacity(0.4), lineWidth: 1)
+        )
+    }
+}
+
+struct CompressionQueueSheet: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 16) {
+                HStack {
+                    Text("Antrean Kompresi")
+                        .font(.title3.weight(.bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.cardElevated, in: Circle())
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(library.currentItemName.isEmpty ? "Menyiapkan..." : library.currentItemName)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    ProgressView(value: min(max(library.currentItemProgress, 0), 1))
+                        .tint(Theme.savings)
+                    HStack {
+                        Text("\(Int((library.currentItemProgress * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(Theme.savings)
+                        Spacer()
+                        Text("Item \(min(library.currentQueueIndex + 1, max(1, library.queueItems.count))) dari \(library.queueItems.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                }
+                .padding(16)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+
+                HStack(spacing: 10) {
+                    statBox(title: "Berhasil", value: "\(library.queueCompletedCount)", color: Theme.savings)
+                    statBox(title: "Dilewati", value: "\(library.queueSkippedCount)", color: Theme.screenshotColor)
+                    statBox(title: "Gagal", value: "\(library.queueFailedCount)", color: Theme.danger)
+                }
+
+                HStack {
+                    Text("Total Hemat Sesi Ini")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                    Spacer()
+                    Text(SizeFormat.string(library.queueSavedBytes))
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(Theme.savings)
+                }
+                .padding(14)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Text("Layar dijaga tetap menyala agar proses kompresi tidak terputus oleh iOS.")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+
+                Spacer()
+
+                HStack(spacing: 10) {
+                    Button {
+                        library.togglePauseQueue()
+                    } label: {
+                        HStack {
+                            Image(systemName: library.isQueuePaused ? "play.fill" : "pause.fill")
+                            Text(library.isQueuePaused ? "Lanjut" : "Pause")
+                        }
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.accent, in: Capsule())
+                    }
+
+                    Button {
+                        library.cancelQueue()
+                        dismiss()
+                    } label: {
+                        Text("Batal")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.danger, in: Capsule())
+                    }
+                }
+            }
+            .padding(18)
+        }
+    }
+
+    private func statBox(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.title2.weight(.bold))
+                .foregroundColor(color)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.7))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -232,9 +397,21 @@ struct CustomTabBar: View {
     }
 }
 
+// MARK: - Report View + Preset & Custom Settings
+
+private enum CustomMediaTab: String, CaseIterable, Identifiable {
+    case videos = "Videos"
+    case photos = "Photos"
+    case livePhotos = "Live Photos"
+    var id: String { rawValue }
+}
+
 struct ReportView: View {
     @EnvironmentObject private var library: LibraryStore
     let onJumpToFilter: (MediaFilterState) -> Void
+
+    @State private var customTab: CustomMediaTab = .videos
+    @State private var showSettings: Bool = false
 
     var body: some View {
         let summary = library.summary
@@ -250,15 +427,60 @@ struct ReportView: View {
                         library.startScan()
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 38, height: 38)
                             .background(Theme.card, in: Circle())
                             .overlay(Circle().stroke(Theme.border, lineWidth: 1))
                     }
                     .disabled(library.isScanning)
+
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Theme.accent)
+                            .frame(width: 38, height: 38)
+                            .background(Theme.card, in: Circle())
+                            .overlay(Circle().stroke(Theme.accent.opacity(0.4), lineWidth: 1))
+                    }
                 }
                 .padding(.top, 8)
+
+                // Preset Selector
+                HStack(spacing: 4) {
+                    ForEach(CompressionPreset.allCases) { preset in
+                        let active = library.settings.preset == preset
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                library.settings.preset = preset
+                            }
+                        } label: {
+                            VStack(spacing: 1) {
+                                Text(preset.title)
+                                    .font(.caption.weight(.semibold))
+                                if let sub = preset.subtitle {
+                                    Text(sub)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(active ? Theme.savings : Theme.savings.opacity(0.8))
+                                }
+                            }
+                            .foregroundColor(active ? .white : .white.opacity(0.7))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(active ? Theme.cardElevated : Color.clear, in: Capsule())
+                        }
+                    }
+                }
+                .padding(4)
+                .background(Theme.card, in: Capsule())
+                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+
+                // Custom Settings Card
+                if library.settings.preset == .custom {
+                    customSettingsCard
+                }
 
                 // Hero Card with Arc Gauge
                 VStack(spacing: 14) {
@@ -310,7 +532,7 @@ struct ReportView: View {
                         .stroke(Theme.border, lineWidth: 1)
                 )
 
-                // H.264 highlight card (best candidates for visually lossless compression)
+                // H.264 highlight card
                 if summary.h264VideoCount > 0 {
                     Button {
                         var f = MediaFilterState()
@@ -354,43 +576,15 @@ struct ReportView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        categoryCard(
-                            title: "Video",
-                            count: summary.videoCount,
-                            size: summary.videoBytes,
-                            color: Theme.videoColor,
-                            icon: "video.fill",
-                            target: .video
-                        )
-                        categoryCard(
-                            title: "Foto Biasa",
-                            count: summary.regularPhotoCount,
-                            size: summary.regularPhotoBytes,
-                            color: Theme.photoColor,
-                            icon: "photo.fill",
-                            target: .photo
-                        )
-                        categoryCard(
-                            title: "Live Photos",
-                            count: summary.livePhotoCount,
-                            size: summary.livePhotoBytes,
-                            color: Theme.liveColor,
-                            icon: "livephoto",
-                            target: .livePhoto
-                        )
-                        categoryCard(
-                            title: "Screenshot",
-                            count: summary.screenshotCount,
-                            size: summary.screenshotBytes,
-                            color: Theme.screenshotColor,
-                            icon: "camera.viewfinder",
-                            target: .screenshot
-                        )
+                        categoryCard(title: "Video", count: summary.videoCount, size: summary.videoBytes, color: Theme.videoColor, icon: "video.fill", target: .video)
+                        categoryCard(title: "Foto Biasa", count: summary.regularPhotoCount, size: summary.regularPhotoBytes, color: Theme.photoColor, icon: "photo.fill", target: .photo)
+                        categoryCard(title: "Live Photos", count: summary.livePhotoCount, size: summary.livePhotoBytes, color: Theme.liveColor, icon: "livephoto", target: .livePhoto)
+                        categoryCard(title: "Screenshot", count: summary.screenshotCount, size: summary.screenshotBytes, color: Theme.screenshotColor, icon: "camera.viewfinder", target: .screenshot)
                     }
                 }
 
                 if let date = library.lastScanDate {
-                    Text("Milestone 2 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
+                    Text("Milestone 3 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.top, 4)
@@ -399,6 +593,108 @@ struct ReportView: View {
                 Spacer().frame(height: 16)
             }
             .padding(.horizontal, 16)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsSheetView()
+                .environmentObject(library)
+        }
+    }
+
+    private var customSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Custom settings")
+                .font(.headline.weight(.bold))
+                .foregroundColor(.white)
+
+            Picker("Type", selection: $customTab) {
+                ForEach(CustomMediaTab.allCases) { t in
+                    Text(t.rawValue).tag(t)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch customTab {
+            case .videos:
+                menuRow(label: "Resolution", current: library.settings.videoResolution.title) {
+                    ForEach(TargetVideoResolution.allCases) { opt in
+                        Button(opt.title) { library.settings.videoResolution = opt }
+                    }
+                }
+                menuRow(label: "Frame rate", current: library.settings.videoFrameRate.title) {
+                    ForEach(TargetFrameRate.allCases) { opt in
+                        Button(opt.title) { library.settings.videoFrameRate = opt }
+                    }
+                }
+                menuRow(label: "Format", current: library.settings.videoCodec.title) {
+                    ForEach(TargetVideoCodec.allCases) { opt in
+                        Button(opt.title) { library.settings.videoCodec = opt }
+                    }
+                }
+                menuRow(label: "Video quality", current: library.settings.videoQuality.title) {
+                    ForEach(TargetQuality.allCases) { opt in
+                        Button(opt.title) { library.settings.videoQuality = opt }
+                    }
+                }
+
+            case .photos:
+                menuRow(label: "Format", current: library.settings.photoCodec.title) {
+                    ForEach(TargetPhotoCodec.allCases) { opt in
+                        Button(opt.title) { library.settings.photoCodec = opt }
+                    }
+                }
+                menuRow(label: "Photo quality", current: library.settings.photoQuality.title) {
+                    ForEach(TargetQuality.allCases) { opt in
+                        Button(opt.title) { library.settings.photoQuality = opt }
+                    }
+                }
+
+            case .livePhotos:
+                HStack(spacing: 10) {
+                    Image(systemName: "livephoto")
+                        .font(.title3)
+                        .foregroundColor(Theme.liveColor)
+                    Text("Kompresi Live Photo disiapkan di V2 agar animasi geraknya tetap utuh. Saat ini Live Photo otomatis dilewati saat kompresi.")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.75))
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .padding(16)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Theme.accent.opacity(0.3), lineWidth: 1)
+        )
+    }
+
+    private func menuRow<Content: View>(label: String, current: String, @ViewBuilder options: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.65))
+            Menu {
+                options()
+            } label: {
+                HStack {
+                    Text(current)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white.opacity(0.65))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Theme.border, lineWidth: 1)
+                )
+            }
         }
     }
 
@@ -562,19 +858,14 @@ struct ScrollListView: View {
         }
     }
 
-    private func selectedItems(from displayed: [MediaItem]) -> [MediaItem] {
-        library.items.filter { selectedIDs.contains($0.id) }
-    }
-
     var body: some View {
         let displayed = filteredItems
         let totalDisplayedBytes = displayed.reduce(Int64(0)) { $0 + $1.fileSize }
-        let chosen = selectedItems(from: displayed)
+        let chosen = library.items.filter { selectedIDs.contains($0.id) }
         let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.fileSize }
 
         ZStack(alignment: .bottom) {
             VStack(spacing: 11) {
-                // Header
                 HStack(spacing: 10) {
                     if !library.recentlyDeletedBatch.isEmpty {
                         Button {
@@ -618,7 +909,6 @@ struct ScrollListView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
 
-                // Search bar
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(.white.opacity(0.45))
@@ -640,7 +930,6 @@ struct ScrollListView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.border, lineWidth: 1))
                 .padding(.horizontal, 16)
 
-                // Action Row: Filters | Select | Select Top X
                 HStack(spacing: 8) {
                     Button {
                         showFiltersSheet = true
@@ -701,7 +990,6 @@ struct ScrollListView: View {
                 }
                 .padding(.horizontal, 16)
 
-                // Sort Picker
                 Picker("Urutkan", selection: $sortOrder) {
                     ForEach(SortOrder.allCases) { order in
                         Text(order.title).tag(order)
@@ -710,7 +998,6 @@ struct ScrollListView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
 
-                // Items List
                 if displayed.isEmpty {
                     Spacer()
                     Text(library.isScanning ? "Sedang memindai galeri..." : "Tidak ada item yang cocok.")
@@ -735,6 +1022,7 @@ struct ScrollListView: View {
                                 } label: {
                                     MediaRowCard(
                                         item: item,
+                                        settings: library.settings,
                                         isSelecting: isSelecting,
                                         isSelected: isChosen
                                     )
@@ -743,14 +1031,13 @@ struct ScrollListView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, isSelecting && !selectedIDs.isEmpty ? 90 : 18)
+                        .padding(.bottom, isSelecting && !selectedIDs.isEmpty ? 92 : 18)
                     }
                 }
             }
 
-            // Floating Multi-Select Action Bar
             if isSelecting && !selectedIDs.isEmpty {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(chosen.count) dipilih")
                             .font(.subheadline.weight(.bold))
@@ -760,27 +1047,44 @@ struct ScrollListView: View {
                             .foregroundColor(.white.opacity(0.75))
                     }
                     Spacer()
+
+                    Button {
+                        library.enqueueCompression(chosen)
+                        selectedIDs.removeAll()
+                        isSelecting = false
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            Text("Kompres")
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(Theme.accent, in: Capsule())
+                    }
+
                     Button {
                         showDeleteConfirm = true
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             if isDeleting {
                                 ProgressView().tint(.white).scaleEffect(0.8)
                             } else {
                                 Image(systemName: "trash.fill")
                             }
-                            Text("Hapus (\(chosen.count))")
+                            Text("Hapus")
                         }
-                        .font(.subheadline.weight(.bold))
+                        .font(.caption.weight(.bold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
                         .background(Theme.danger, in: Capsule())
                     }
                     .disabled(isDeleting)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
                 .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -832,6 +1136,103 @@ struct ScrollListView: View {
     private func selectTop(_ count: Int, from displayed: [MediaItem]) {
         isSelecting = true
         selectedIDs = Set(displayed.prefix(count).map { $0.id })
+    }
+}
+
+struct HistoryView: View {
+    @EnvironmentObject private var library: LibraryStore
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Text("History")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(.white)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Total Hemat")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.65))
+                    Text(SizeFormat.string(library.totalHistorySavedBytes))
+                        .font(.title2.weight(.bold))
+                        .foregroundColor(Theme.savings)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("Total Riwayat")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.65))
+                    Text("\(library.history.count) item")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                }
+            }
+            .padding(16)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+            .padding(.horizontal, 16)
+
+            if library.history.isEmpty {
+                Spacer()
+                Text("Belum ada riwayat kompresi.")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.6))
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(library.history) { record in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(record.filename)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    statusBadge(record.status)
+                                }
+                                if let comp = record.compressedBytes, record.status == .completed || record.status == .pendingReview {
+                                    Text("\(SizeFormat.string(record.originalBytes)) → \(SizeFormat.string(comp))  ·  Hemat \(SizeFormat.string(record.savedBytes)) (\(record.savedPercent)%)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(Theme.savings)
+                                } else if let reason = record.reason {
+                                    Text(reason)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.68))
+                                }
+                            }
+                            .padding(12)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+    }
+
+    private func statusBadge(_ status: CompressionRecordStatus) -> some View {
+        let (label, color): (String, Color) = {
+            switch status {
+            case .completed: return ("Selesai", Theme.savings)
+            case .pendingReview: return ("Cek Mata", Theme.accent)
+            case .skipped: return ("Dilewati", Theme.screenshotColor)
+            case .failed: return ("Gagal", Theme.danger)
+            }
+        }()
+        return Text(label)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.2), in: Capsule())
     }
 }
 
@@ -902,6 +1303,7 @@ struct UndoBatchSheet: View {
 
 struct MediaRowCard: View {
     let item: MediaItem
+    let settings: CompressionSettings
     let isSelecting: Bool
     let isSelected: Bool
 
@@ -919,15 +1321,23 @@ struct MediaRowCard: View {
                 isLivePhoto: item.isLivePhoto
             )
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(item.filename)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                     .lineLimit(1)
 
-                Text(item.formattedDate)
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.6))
+                HStack(spacing: 6) {
+                    Text(item.formattedDate)
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.6))
+                    if let est = item.estimatedSavingsBytes(using: settings), est > 0 {
+                        Text("· Hemat ~\(SizeFormat.string(est))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(Theme.savings)
+                            .lineLimit(1)
+                    }
+                }
 
                 ChipFlowLayout(spacing: 5) {
                     infoPill(text: SizeFormat.string(item.fileSize), tint: Theme.accent.opacity(0.28), textColor: .white)
