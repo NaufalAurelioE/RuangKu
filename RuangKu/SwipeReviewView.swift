@@ -8,13 +8,18 @@ private enum SwipeAction {
     case delete
 }
 
+private struct SwipeUndoEntry {
+    let item: MediaItem
+    let action: SwipeAction
+}
+
 struct SwipeReviewView: View {
     @EnvironmentObject private var library: LibraryStore
     @Binding var filter: MediaFilterState
 
     @State private var sortOrder: SortOrder = .largest
     @State private var skippedIDs: Set<String> = []
-    @State private var undoStack: [MediaItem] = []
+    @State private var undoStack: [SwipeUndoEntry] = []
     @State private var dragOffset: CGSize = .zero
     @State private var showFilters: Bool = false
     @State private var previewItem: MediaItem?
@@ -36,17 +41,28 @@ struct SwipeReviewView: View {
         }
     }
 
+    private func isAllKeepOriginal(for item: MediaItem) -> Bool {
+        item.isVideo ? library.settings.isAllVideoKeepOriginal : library.settings.isAllPhotoKeepOriginal
+    }
+
+    private func isCompressDisabled(for item: MediaItem) -> Bool {
+        item.isLivePhoto || isAllKeepOriginal(for: item)
+    }
+
     var body: some View {
         let list = queue
         let current = list.first
 
         VStack(spacing: 12) {
-            // Header — selalu di lapisan paling atas & bebas dari hit-box kartu
+            // Header
             HStack(spacing: 10) {
                 if !undoStack.isEmpty {
                     Button {
                         if let last = undoStack.popLast() {
-                            skippedIDs.remove(last.id)
+                            skippedIDs.remove(last.item.id)
+                            if last.action == .compress {
+                                _ = library.removeFromQueue(id: last.item.id)
+                            }
                             dragOffset = .zero
                         }
                     } label: {
@@ -154,7 +170,7 @@ struct SwipeReviewView: View {
 
                     SwipeCardView(item: item, settings: library.settings)
                         .id(item.id)
-                        .overlay(swipeBadgeOverlay.allowsHitTesting(false))
+                        .overlay(swipeBadgeOverlay(for: item).allowsHitTesting(false))
                         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .onTapGesture {
                             guard abs(dragOffset.width) < 8 && abs(dragOffset.height) < 8 else { return }
@@ -178,25 +194,27 @@ struct SwipeReviewView: View {
                 .contentShape(Rectangle())
                 .zIndex(1)
 
-                // Legend hint + 3 Action Buttons (di lapisan atas agar tak pernah tertutup kartu)
                 VStack(spacing: 10) {
                     Text("Geser Kiri: Hapus  ·  Atas: Kompres  ·  Kanan: Lewati")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.5))
 
+                    let disabled = isCompressDisabled(for: item)
                     HStack(spacing: 16) {
                         actionCircleButton(
                             icon: "trash.fill",
                             label: "Hapus",
-                            color: Theme.danger
+                            color: Theme.danger,
+                            isDisabled: false
                         ) {
                             pendingDeleteItem = item
                         }
 
                         actionCircleButton(
                             icon: "arrow.down.right.and.arrow.up.left",
-                            label: item.isLivePhoto ? "V2" : "Kompres",
-                            color: item.isLivePhoto ? Theme.cardElevated : Theme.accent
+                            label: item.isLivePhoto ? "V2" : (isAllKeepOriginal(for: item) ? "Keep Orig" : "Kompres"),
+                            color: disabled ? Theme.cardElevated : Theme.accent,
+                            isDisabled: disabled
                         ) {
                             performAction(.compress, on: item)
                         }
@@ -204,7 +222,8 @@ struct SwipeReviewView: View {
                         actionCircleButton(
                             icon: "arrow.right",
                             label: "Lewati",
-                            color: Theme.cardElevated
+                            color: Theme.cardElevated,
+                            isDisabled: false
                         ) {
                             performAction(.keep, on: item)
                         }
@@ -294,7 +313,7 @@ struct SwipeReviewView: View {
         }
     }
 
-    private var swipeBadgeOverlay: some View {
+    private func swipeBadgeOverlay(for item: MediaItem) -> some View {
         let dx = dragOffset.width
         let dy = dragOffset.height
         return ZStack {
@@ -321,12 +340,14 @@ struct SwipeReviewView: View {
                             .background(Color.black.opacity(0.65), in: Capsule())
                     )
             } else if dy < -55 && abs(dy) > abs(dx) {
+                let badgeText = item.isLivePhoto ? "SKIP (V2)" : (isAllKeepOriginal(for: item) ? "KEEP ORIG" : "KOMPRES")
+                let badgeColor = item.isLivePhoto ? Theme.liveColor : (isAllKeepOriginal(for: item) ? Theme.screenshotColor : Theme.accent)
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(Theme.accent, lineWidth: 4)
+                    .stroke(badgeColor, lineWidth: 4)
                     .overlay(
-                        Text("KOMPRES")
+                        Text(badgeText)
                             .font(.title.weight(.black))
-                            .foregroundColor(Theme.accent)
+                            .foregroundColor(badgeColor)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
                             .background(Color.black.opacity(0.65), in: Capsule())
@@ -349,11 +370,20 @@ struct SwipeReviewView: View {
                 performAction(.keep, on: item)
             }
         } else if dy < -105 && abs(dy) > abs(dx) {
-            withAnimation(.easeOut(duration: 0.18)) {
-                dragOffset = CGSize(width: 0, height: -520)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                performAction(.compress, on: item)
+            if isCompressDisabled(for: item) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    dragOffset = CGSize(width: 480, height: 0)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                    performAction(.keep, on: item)
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    dragOffset = CGSize(width: 0, height: -520)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                    performAction(.compress, on: item)
+                }
             }
         } else {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
@@ -366,35 +396,39 @@ struct SwipeReviewView: View {
         switch action {
         case .keep:
             skippedIDs.insert(item.id)
-            undoStack.append(item)
+            undoStack.append(SwipeUndoEntry(item: item, action: .keep))
         case .compress:
-            if !item.isLivePhoto {
+            if !isCompressDisabled(for: item) {
                 library.enqueueCompression([item])
+                skippedIDs.insert(item.id)
+                undoStack.append(SwipeUndoEntry(item: item, action: .compress))
+            } else {
+                skippedIDs.insert(item.id)
+                undoStack.append(SwipeUndoEntry(item: item, action: .keep))
             }
-            skippedIDs.insert(item.id)
-            undoStack.append(item)
         case .delete:
             pendingDeleteItem = item
         }
         dragOffset = .zero
     }
 
-    private func actionCircleButton(icon: String, label: String, color: Color, action: @escaping () -> Void) -> some View {
+    private func actionCircleButton(icon: String, label: String, color: Color, isDisabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.white.opacity(isDisabled ? 0.45 : 1.0))
                     .frame(width: 60, height: 60)
                     .background(color, in: Circle())
                     .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
                 Text(label)
                     .font(.caption2.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.75))
+                    .foregroundColor(.white.opacity(isDisabled ? 0.4 : 0.75))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
     }
 }
 
