@@ -41,12 +41,13 @@ struct SwipeReviewView: View {
         let current = list.first
 
         VStack(spacing: 12) {
-            // Header
+            // Header — selalu di lapisan paling atas & bebas dari hit-box kartu
             HStack(spacing: 10) {
                 if !undoStack.isEmpty {
                     Button {
                         if let last = undoStack.popLast() {
                             skippedIDs.remove(last.id)
+                            dragOffset = .zero
                         }
                     } label: {
                         HStack(spacing: 4) {
@@ -58,7 +59,9 @@ struct SwipeReviewView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Theme.cardElevated, in: Capsule())
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 } else if !library.recentlyDeletedBatch.isEmpty {
                     Button {
                         showUndoDeletedSheet = true
@@ -68,7 +71,9 @@ struct SwipeReviewView: View {
                             .foregroundColor(.white)
                             .frame(width: 34, height: 34)
                             .background(Theme.cardElevated, in: Circle())
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -86,6 +91,7 @@ struct SwipeReviewView: View {
                     ForEach(SortOrder.allCases) { order in
                         Button {
                             sortOrder = order
+                            dragOffset = .zero
                         } label: {
                             HStack {
                                 Text(order.title)
@@ -106,6 +112,7 @@ struct SwipeReviewView: View {
                     .padding(.vertical, 8)
                     .background(Theme.card, in: Capsule())
                     .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    .contentShape(Capsule())
                 }
 
                 Button {
@@ -123,30 +130,40 @@ struct SwipeReviewView: View {
                     .padding(.vertical, 8)
                     .background(filter.activeFilterCount > 0 ? Theme.accent : Theme.card, in: Capsule())
                     .overlay(Capsule().stroke(Theme.border, lineWidth: filter.activeFilterCount > 0 ? 0 : 1))
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
+            .padding(.bottom, 2)
+            .background(Theme.background)
+            .zIndex(100)
 
             // Swipe Card Stack
             if let item = current {
                 ZStack {
                     if list.count > 1 {
                         SwipeCardView(item: list[1], settings: library.settings)
+                            .id(list[1].id)
                             .scaleEffect(0.94)
                             .offset(y: 12)
                             .opacity(0.6)
+                            .allowsHitTesting(false)
                     }
 
                     SwipeCardView(item: item, settings: library.settings)
-                        .overlay(swipeBadgeOverlay)
-                        .offset(dragOffset)
-                        .rotationEffect(.degrees(Double(dragOffset.width / 22.0)))
+                        .id(item.id)
+                        .overlay(swipeBadgeOverlay.allowsHitTesting(false))
+                        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .onTapGesture {
+                            guard abs(dragOffset.width) < 8 && abs(dragOffset.height) < 8 else { return }
                             previewItem = item
                         }
+                        .offset(dragOffset)
+                        .rotationEffect(.degrees(Double(dragOffset.width / 22.0)))
                         .gesture(
-                            DragGesture()
+                            DragGesture(minimumDistance: 10)
                                 .onChanged { value in
                                     dragOffset = value.translation
                                 }
@@ -156,40 +173,47 @@ struct SwipeReviewView: View {
                         )
                 }
                 .padding(.horizontal, 16)
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .contentShape(Rectangle())
+                .zIndex(1)
 
-                // Legend hint
-                Text("Geser Kiri: Hapus  ·  Atas: Kompres  ·  Kanan: Lewati")
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.5))
+                // Legend hint + 3 Action Buttons (di lapisan atas agar tak pernah tertutup kartu)
+                VStack(spacing: 10) {
+                    Text("Geser Kiri: Hapus  ·  Atas: Kompres  ·  Kanan: Lewati")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.5))
 
-                // 3 Action Buttons
-                HStack(spacing: 16) {
-                    actionCircleButton(
-                        icon: "trash.fill",
-                        label: "Hapus",
-                        color: Theme.danger
-                    ) {
-                        pendingDeleteItem = item
+                    HStack(spacing: 16) {
+                        actionCircleButton(
+                            icon: "trash.fill",
+                            label: "Hapus",
+                            color: Theme.danger
+                        ) {
+                            pendingDeleteItem = item
+                        }
+
+                        actionCircleButton(
+                            icon: "arrow.down.right.and.arrow.up.left",
+                            label: item.isLivePhoto ? "V2" : "Kompres",
+                            color: item.isLivePhoto ? Theme.cardElevated : Theme.accent
+                        ) {
+                            performAction(.compress, on: item)
+                        }
+
+                        actionCircleButton(
+                            icon: "arrow.right",
+                            label: "Lewati",
+                            color: Theme.cardElevated
+                        ) {
+                            performAction(.keep, on: item)
+                        }
                     }
-
-                    actionCircleButton(
-                        icon: "arrow.down.right.and.arrow.up.left",
-                        label: item.isLivePhoto ? "V2" : "Kompres",
-                        color: item.isLivePhoto ? Theme.cardElevated : Theme.accent
-                    ) {
-                        performAction(.compress, on: item)
-                    }
-
-                    actionCircleButton(
-                        icon: "arrow.right",
-                        label: "Lewati",
-                        color: Theme.cardElevated
-                    ) {
-                        performAction(.keep, on: item)
-                    }
+                    .padding(.bottom, 10)
                 }
-                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
+                .background(Theme.background)
+                .zIndex(100)
             } else {
                 Spacer()
                 VStack(spacing: 12) {
@@ -206,6 +230,7 @@ struct SwipeReviewView: View {
                         Button {
                             skippedIDs.removeAll()
                             undoStack.removeAll()
+                            dragOffset = .zero
                         } label: {
                             Text("Ulangi Review")
                                 .font(.subheadline.weight(.bold))
@@ -367,7 +392,9 @@ struct SwipeReviewView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.white.opacity(0.75))
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -381,12 +408,14 @@ private struct SwipeCardView: View {
                 SwipeCardImageView(assetID: item.id, isVideo: item.isVideo)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
+                    .allowsHitTesting(false)
 
                 LinearGradient(
                     colors: [Color.clear, Color.black.opacity(0.85)],
                     startPoint: .center,
                     endPoint: .bottom
                 )
+                .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.filename)
@@ -423,8 +452,8 @@ private struct SwipeCardView: View {
                     }
                 }
                 .padding(18)
+                .allowsHitTesting(false)
 
-                // Top play hint for video
                 if item.isVideo {
                     VStack {
                         HStack {
@@ -441,8 +470,10 @@ private struct SwipeCardView: View {
                         Spacer()
                     }
                     .padding(14)
+                    .allowsHitTesting(false)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
             .background(Theme.card)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
@@ -450,6 +481,8 @@ private struct SwipeCardView: View {
                     .stroke(Theme.border, lineWidth: 1)
             )
         }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private func badge(_ text: String, tint: Color) -> some View {
@@ -476,10 +509,12 @@ private struct SwipeCardImageView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+                    .allowsHitTesting(false)
             } else {
                 ProgressView().tint(.white.opacity(0.5))
             }
         }
+        .clipped()
         .onAppear(perform: load)
         .onChange(of: assetID) { _, _ in
             image = nil
