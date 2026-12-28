@@ -21,6 +21,10 @@ struct CompareReviewView: View {
     @State private var compressedImage: UIImage?
     @State private var originalPlayer: AVPlayer?
     @State private var compressedPlayer: AVPlayer?
+    @State private var isLoadingOriginal: Bool = true
+    @State private var isLoadingCompressed: Bool = true
+    @State private var originalMissing: Bool = false
+    @State private var compressedMissing: Bool = false
     @State private var isPlaying: Bool = false
     @State private var currentTime: Double = 0
     @State private var totalDuration: Double = 0
@@ -137,6 +141,12 @@ struct CompareReviewView: View {
                         }
                     }
 
+                    if originalMissing || compressedMissing {
+                        Text(missingWarningText)
+                            .font(.caption)
+                            .foregroundColor(Theme.screenshotColor)
+                    }
+
                     if let err = errorMessage {
                         Text(err).font(.caption).foregroundColor(Theme.danger)
                     }
@@ -155,7 +165,7 @@ struct CompareReviewView: View {
                                 }
                             }
                         } label: {
-                            Text("Buang Kompres")
+                            Text(compressedMissing ? "Tutup & Lewati" : "Buang Kompres")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
@@ -179,7 +189,7 @@ struct CompareReviewView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if isBusy { ProgressView().tint(.white).scaleEffect(0.8) }
-                                Text("Hapus Asli")
+                                Text(originalMissing ? "Tandai Selesai" : "Hapus Asli")
                             }
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.white)
@@ -204,14 +214,27 @@ struct CompareReviewView: View {
         }
         .onReceive(timer) { _ in
             guard !isDraggingSlider, isPlaying else { return }
-            let leader = mode == .compressed ? compressedPlayer : originalPlayer
+            let leader = mode == .compressed
+                ? (compressedPlayer ?? originalPlayer)
+                : (originalPlayer ?? compressedPlayer)
             guard let p = leader else { return }
             let t = CMTimeGetSeconds(p.currentTime())
             if t.isFinite { currentTime = max(0, t) }
-            if let dur = p.currentItem?.duration {
-                let d = CMTimeGetSeconds(dur)
-                if d.isFinite && d > 0 { totalDuration = d }
+            if totalDuration > 0 && currentTime >= totalDuration - 0.12 {
+                isPlaying = false
+                originalPlayer?.pause()
+                compressedPlayer?.pause()
             }
+        }
+    }
+
+    private var missingWarningText: String {
+        if originalMissing && compressedMissing {
+            return "File asli dan hasil kompres sudah tidak ditemukan di Apple Photos."
+        } else if originalMissing {
+            return "File asli sudah tidak ada (kemungkinan sudah dihapus manual)."
+        } else {
+            return "File hasil kompres sudah tidak ada di Apple Photos."
         }
     }
 
@@ -219,82 +242,99 @@ struct CompareReviewView: View {
         Group {
             switch mode {
             case .original:
-                if let img = originalImage {
-                    ZoomableImageView(image: img)
-                } else {
-                    ProgressView().tint(.white)
-                }
+                photoSlot(image: originalImage, isLoading: isLoadingOriginal, isMissing: originalMissing, label: "File asli tidak ditemukan")
             case .compressed:
-                if let img = compressedImage {
-                    ZoomableImageView(image: img)
-                } else {
-                    ProgressView().tint(.white)
-                }
+                photoSlot(image: compressedImage, isLoading: isLoadingCompressed, isMissing: compressedMissing, label: "File kompres tidak ditemukan")
             case .split:
                 HStack(spacing: 2) {
                     VStack(spacing: 4) {
                         Text("ASLI")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(.white.opacity(0.75))
-                        if let img = originalImage {
-                            ZoomableImageView(image: img)
-                        } else {
-                            Spacer(); ProgressView().tint(.white); Spacer()
-                        }
+                        photoSlot(image: originalImage, isLoading: isLoadingOriginal, isMissing: originalMissing, label: "Asli hilang")
                     }
                     Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1)
                     VStack(spacing: 4) {
                         Text("KOMPRES")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(Theme.savings)
-                        if let img = compressedImage {
-                            ZoomableImageView(image: img)
-                        } else {
-                            Spacer(); ProgressView().tint(.white); Spacer()
-                        }
+                        photoSlot(image: compressedImage, isLoading: isLoadingCompressed, isMissing: compressedMissing, label: "Kompres hilang")
                     }
                 }
             }
         }
     }
 
+    private func photoSlot(image: UIImage?, isLoading: Bool, isMissing: Bool, label: String) -> some View {
+        Group {
+            if let img = image {
+                ZoomableImageView(image: img)
+            } else if isMissing {
+                missingPlaceholder(label)
+            } else if isLoading {
+                VStack { Spacer(); ProgressView().tint(.white); Spacer() }
+            } else {
+                missingPlaceholder(label)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var videoCompareArea: some View {
         Group {
             switch mode {
             case .original:
-                if let p = originalPlayer {
-                    ZoomableVideoView(player: p)
-                } else {
-                    ProgressView().tint(.white)
-                }
+                videoSlot(player: originalPlayer, isLoading: isLoadingOriginal, isMissing: originalMissing, label: "Video asli tidak ditemukan")
             case .compressed:
-                if let p = compressedPlayer {
-                    ZoomableVideoView(player: p)
-                } else {
-                    ProgressView().tint(.white)
-                }
+                videoSlot(player: compressedPlayer, isLoading: isLoadingCompressed, isMissing: compressedMissing, label: "Video kompres tidak ditemukan")
             case .split:
                 VStack(spacing: 6) {
                     ZStack(alignment: .topLeading) {
-                        if let p = originalPlayer {
-                            ZoomableVideoView(player: p)
-                        } else {
-                            Color.white.opacity(0.05)
-                        }
+                        videoSlot(player: originalPlayer, isLoading: isLoadingOriginal, isMissing: originalMissing, label: "Video asli hilang")
                         labelPill("ASLI", color: Color.black.opacity(0.65), textColor: .white)
                     }
                     ZStack(alignment: .topLeading) {
-                        if let p = compressedPlayer {
-                            ZoomableVideoView(player: p)
-                        } else {
-                            Color.white.opacity(0.05)
-                        }
+                        videoSlot(player: compressedPlayer, isLoading: isLoadingCompressed, isMissing: compressedMissing, label: "Video kompres hilang")
                         labelPill("KOMPRES", color: Color.black.opacity(0.65), textColor: Theme.savings)
                     }
                 }
                 .padding(.horizontal, 8)
             }
         }
+    }
+
+    private func videoSlot(player: AVPlayer?, isLoading: Bool, isMissing: Bool, label: String) -> some View {
+        Group {
+            if let p = player {
+                ZoomableVideoView(player: p)
+            } else if isMissing {
+                missingPlaceholder(label)
+            } else if isLoading {
+                VStack { Spacer(); ProgressView().tint(.white); Spacer() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white.opacity(0.04))
+            } else {
+                missingPlaceholder(label)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func missingPlaceholder(_ text: String) -> some View {
+        VStack(spacing: 8) {
+            Spacer()
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title2)
+                .foregroundColor(Theme.screenshotColor)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white.opacity(0.72))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white.opacity(0.04))
     }
 
     private func labelPill(_ text: String, color: Color, textColor: Color) -> some View {
@@ -324,30 +364,75 @@ struct CompareReviewView: View {
     private func loadBoth() {
         if record.isVideo {
             loadVideo(id: record.originalID) { p in
-                originalPlayer = p
-                p.isMuted = (mode == .compressed)
-                if let dur = p.currentItem?.asset.duration {
-                    let d = CMTimeGetSeconds(dur)
-                    if d.isFinite && d > 0 { totalDuration = d }
+                isLoadingOriginal = false
+                if let p = p {
+                    originalPlayer = p
+                    p.isMuted = (mode == .compressed)
+                    readDuration(from: p)
+                } else {
+                    originalMissing = true
                 }
             }
             if let newID = record.newID {
                 loadVideo(id: newID) { p in
-                    compressedPlayer = p
-                    p.isMuted = true
+                    isLoadingCompressed = false
+                    if let p = p {
+                        compressedPlayer = p
+                        p.isMuted = (mode != .compressed)
+                        if totalDuration <= 0 { readDuration(from: p) }
+                    } else {
+                        compressedMissing = true
+                    }
                 }
+            } else {
+                isLoadingCompressed = false
+                compressedMissing = true
             }
         } else {
-            loadPhoto(id: record.originalID) { img in originalImage = img }
+            loadPhoto(id: record.originalID) { img in
+                isLoadingOriginal = false
+                if let img = img {
+                    originalImage = img
+                } else {
+                    originalMissing = true
+                }
+            }
             if let newID = record.newID {
-                loadPhoto(id: newID) { img in compressedImage = img }
+                loadPhoto(id: newID) { img in
+                    isLoadingCompressed = false
+                    if let img = img {
+                        compressedImage = img
+                    } else {
+                        compressedMissing = true
+                    }
+                }
+            } else {
+                isLoadingCompressed = false
+                compressedMissing = true
+            }
+        }
+    }
+
+    private func readDuration(from player: AVPlayer) {
+        guard let asset = player.currentItem?.asset else { return }
+        Task {
+            if let dur = try? await asset.load(.duration) {
+                let d = CMTimeGetSeconds(dur)
+                if d.isFinite && d > 0 {
+                    await MainActor.run {
+                        self.totalDuration = d
+                    }
+                }
             }
         }
     }
 
     private func loadPhoto(id: String, done: @escaping (UIImage?) -> Void) {
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-        guard let asset = fetched.firstObject else { done(nil); return }
+        guard let asset = fetched.firstObject else {
+            done(nil)
+            return
+        }
         let opts = PHImageRequestOptions()
         opts.isNetworkAccessAllowed = false
         opts.deliveryMode = .highQualityFormat
@@ -362,16 +447,22 @@ struct CompareReviewView: View {
         }
     }
 
-    private func loadVideo(id: String, done: @escaping (AVPlayer) -> Void) {
+    private func loadVideo(id: String, done: @escaping (AVPlayer?) -> Void) {
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-        guard let asset = fetched.firstObject else { return }
+        guard let asset = fetched.firstObject else {
+            done(nil)
+            return
+        }
         let opts = PHVideoRequestOptions()
         opts.isNetworkAccessAllowed = false
         opts.deliveryMode = .highQualityFormat
         PHImageManager.default().requestPlayerItem(forVideo: asset, options: opts) { item, _ in
-            guard let item = item else { return }
             DispatchQueue.main.async {
-                done(AVPlayer(playerItem: item))
+                if let item = item {
+                    done(AVPlayer(playerItem: item))
+                } else {
+                    done(nil)
+                }
             }
         }
     }
@@ -379,8 +470,9 @@ struct CompareReviewView: View {
     private func togglePlay() {
         isPlaying.toggle()
         if isPlaying {
-            if totalDuration > 0 && currentTime >= totalDuration - 0.1 {
+            if totalDuration > 0 && currentTime >= totalDuration - 0.12 {
                 seekBoth(to: 0)
+                currentTime = 0
             }
             syncActivePlayers()
         } else {
@@ -393,8 +485,13 @@ struct CompareReviewView: View {
         let targetTime = CMTime(seconds: currentTime, preferredTimescale: 600)
         originalPlayer?.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
         compressedPlayer?.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
-        originalPlayer?.isMuted = (mode == .compressed)
-        compressedPlayer?.isMuted = (mode != .compressed)
+        if originalPlayer != nil && compressedPlayer != nil {
+            originalPlayer?.isMuted = (mode == .compressed)
+            compressedPlayer?.isMuted = (mode != .compressed)
+        } else {
+            originalPlayer?.isMuted = false
+            compressedPlayer?.isMuted = false
+        }
         if isPlaying {
             originalPlayer?.play()
             compressedPlayer?.play()
