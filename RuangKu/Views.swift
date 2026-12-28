@@ -36,11 +36,7 @@ struct RootView: View {
                     selectedTab = .scroll
                 })
             case .swipe:
-                PlaceholderTabView(
-                    icon: "rectangle.stack.fill",
-                    title: "Swipe Review",
-                    subtitle: "Akan hadir di Milestone 4: geser cepat untuk Hapus, Kompres, atau Lewati."
-                )
+                SwipeReviewView(filter: $scrollFilter)
             case .scroll:
                 ScrollListView(filter: $scrollFilter)
             case .history:
@@ -78,9 +74,12 @@ struct RootView: View {
                     .padding(.horizontal, 16)
                 }
 
-                CustomTabBar(selectedTab: $selectedTab)
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 6)
+                CustomTabBar(
+                    selectedTab: $selectedTab,
+                    pendingReviewCount: library.pendingReviewCount
+                )
+                .padding(.horizontal, 18)
+                .padding(.bottom, 6)
             }
         }
     }
@@ -188,7 +187,7 @@ struct CompressionQueueSheet: View {
                 .padding(14)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                Text("Layar dijaga tetap menyala agar proses kompresi tidak terputus oleh iOS.")
+                Text("Layar dijaga tetap menyala agar kompresi tidak terputus. Jika kamu pindah aplikasi terlalu lama, iOS akan menjeda antrean secara otomatis.")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.55))
                     .multilineTextAlignment(.center)
@@ -366,6 +365,7 @@ struct ScanningBannerView: View {
 
 struct CustomTabBar: View {
     @Binding var selectedTab: AppTab
+    let pendingReviewCount: Int
 
     var body: some View {
         HStack(spacing: 6) {
@@ -375,8 +375,16 @@ struct CustomTabBar: View {
                     selectedTab = tab
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 17, weight: .semibold))
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 17, weight: .semibold))
+                            if tab == .history && pendingReviewCount > 0 {
+                                Circle()
+                                    .fill(Theme.savings)
+                                    .frame(width: 8, height: 8)
+                                    .offset(x: 6, y: -3)
+                            }
+                        }
                         Text(tab.title)
                             .font(.system(size: 10, weight: .semibold))
                     }
@@ -477,7 +485,6 @@ struct ReportView: View {
                 .background(Theme.card, in: Capsule())
                 .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
 
-                // Custom Settings Card
                 if library.settings.preset == .custom {
                     customSettingsCard
                 }
@@ -584,7 +591,7 @@ struct ReportView: View {
                 }
 
                 if let date = library.lastScanDate {
-                    Text("Milestone 3 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
+                    Text("RuangKu V1 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.top, 4)
@@ -635,6 +642,17 @@ struct ReportView: View {
                         Button(opt.title) { library.settings.videoQuality = opt }
                     }
                 }
+                if library.settings.isAllVideoKeepOriginal {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(Theme.screenshotColor)
+                        Text("Semua opsi video diset Keep original, jadi video tidak diubah & otomatis dilewati. Ubah Format ke HEVC atau Quality ke High supaya ukuran bisa turun.")
+                            .font(.caption)
+                            .foregroundColor(Theme.screenshotColor)
+                    }
+                    .padding(10)
+                    .background(Theme.screenshotColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
 
             case .photos:
                 menuRow(label: "Format", current: library.settings.photoCodec.title) {
@@ -646,6 +664,17 @@ struct ReportView: View {
                     ForEach(TargetQuality.allCases) { opt in
                         Button(opt.title) { library.settings.photoQuality = opt }
                     }
+                }
+                if library.settings.isAllPhotoKeepOriginal {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(Theme.screenshotColor)
+                        Text("Semua opsi foto diset Keep original, jadi foto tidak diubah & otomatis dilewati. Ubah Format ke HEIC atau Quality ke High supaya ukuran bisa turun.")
+                            .font(.caption)
+                            .foregroundColor(Theme.screenshotColor)
+                    }
+                    .padding(10)
+                    .background(Theme.screenshotColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
             case .livePhotos:
@@ -1141,14 +1170,39 @@ struct ScrollListView: View {
 
 struct HistoryView: View {
     @EnvironmentObject private var library: LibraryStore
+    @State private var filter: HistoryFilter = .all
+    @State private var compareRecord: CompressionRecord?
+
+    private var filteredHistory: [CompressionRecord] {
+        switch filter {
+        case .all:
+            return library.history
+        case .pendingReview:
+            return library.history.filter { $0.status == .pendingReview }
+        case .completed:
+            return library.history.filter { $0.status == .completed }
+        case .skipped:
+            return library.history.filter { $0.status == .skipped || $0.status == .failed }
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 14) {
+        let displayed = filteredHistory
+
+        VStack(spacing: 12) {
             HStack {
                 Text("History")
                     .font(.system(size: 28, weight: .bold))
                     .foregroundColor(.white)
                 Spacer()
+                if library.pendingReviewCount > 0 {
+                    Text("\(library.pendingReviewCount) Cek Mata")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(Theme.savings)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.savings.opacity(0.18), in: Capsule())
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -1177,44 +1231,77 @@ struct HistoryView: View {
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
             .padding(.horizontal, 16)
 
-            if library.history.isEmpty {
+            Picker("Filter Riwayat", selection: $filter) {
+                ForEach(HistoryFilter.allCases) { f in
+                    Text(f.title).tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+
+            if displayed.isEmpty {
                 Spacer()
-                Text("Belum ada riwayat kompresi.")
+                Text(filter == .pendingReview ? "Tidak ada item menunggu cek mata." : "Belum ada riwayat kompresi.")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.6))
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(library.history) { record in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(record.filename)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    statusBadge(record.status)
+                        ForEach(displayed) { record in
+                            let canCompare = record.status == .pendingReview && record.newID != nil
+                            Button {
+                                if canCompare {
+                                    compareRecord = record
                                 }
-                                if let comp = record.compressedBytes, record.status == .completed || record.status == .pendingReview {
-                                    Text("\(SizeFormat.string(record.originalBytes)) → \(SizeFormat.string(comp))  ·  Hemat \(SizeFormat.string(record.savedBytes)) (\(record.savedPercent)%)")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundColor(Theme.savings)
-                                } else if let reason = record.reason {
-                                    Text(reason)
-                                        .font(.caption)
-                                        .foregroundColor(.white.opacity(0.68))
+                            } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    HStack {
+                                        Text(record.filename)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        statusBadge(record.status)
+                                    }
+                                    if let comp = record.compressedBytes, record.status == .completed || record.status == .pendingReview {
+                                        Text("\(SizeFormat.string(record.originalBytes)) → \(SizeFormat.string(comp))  ·  Hemat \(SizeFormat.string(record.savedBytes)) (\(record.savedPercent)%)")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundColor(Theme.savings)
+                                    } else if let reason = record.reason {
+                                        Text(reason)
+                                            .font(.caption)
+                                            .foregroundColor(.white.opacity(0.68))
+                                    }
+                                    if canCompare {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "eye.fill").font(.caption2)
+                                            Text("Tap untuk bandingkan Asli vs Kompres")
+                                                .font(.caption2.weight(.bold))
+                                        }
+                                        .foregroundColor(Theme.accent)
+                                        .padding(.top, 2)
+                                    }
                                 }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(canCompare ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
+                                )
                             }
-                            .padding(12)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                 }
             }
+        }
+        .fullScreenCover(item: $compareRecord) { rec in
+            CompareReviewView(record: rec)
+                .environmentObject(library)
         }
     }
 
@@ -1378,29 +1465,5 @@ struct MediaRowCard: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(tint, in: Capsule())
-    }
-}
-
-struct PlaceholderTabView: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Spacer()
-            Image(systemName: icon)
-                .font(.system(size: 46))
-                .foregroundColor(Theme.accent.opacity(0.7))
-            Text(title)
-                .font(.title2.weight(.bold))
-                .foregroundColor(.white)
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundColor(.white.opacity(0.65))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 36)
-            Spacer()
-        }
     }
 }
