@@ -53,6 +53,20 @@ struct SettingsSheetView: View {
                                 }
                             }
                             .tint(Theme.accent)
+
+                            Divider().background(Theme.border)
+
+                            Toggle(isOn: $library.settings.hideCompressedInLists) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Sembunyikan hasil kompres & Cek Mata")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(.white)
+                                    Text("Menjaga daftar Scroll & Swipe tetap bersih agar file yang sudah dikompres tidak terkompres ulang secara tidak sengaja.")
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.65))
+                                }
+                            }
+                            .tint(Theme.savings)
                         }
                         .padding(16)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
