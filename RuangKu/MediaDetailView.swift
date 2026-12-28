@@ -1,4 +1,5 @@
-import AVKit
+import AVFoundation
+import CoreMedia
 import Photos
 import SwiftUI
 import UIKit
@@ -10,77 +11,51 @@ struct MediaDetailView: View {
 
     @State private var fullImage: UIImage?
     @State private var player: AVPlayer?
+    @State private var isPlaying: Bool = false
+    @State private var isMuted: Bool = false
+    @State private var currentTime: Double = 0
+    @State private var totalDuration: Double = 0
+    @State private var isDraggingSlider: Bool = false
     @State private var isLoading: Bool = true
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var lastZoomScale: CGFloat = 1.0
     @State private var showDeleteConfirm: Bool = false
     @State private var isDeleting: Bool = false
     @State private var errorMessage: String?
+
+    private let timer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Media Area
-            VStack {
+            // Zoomable Media Layer (Photo & Video)
+            Group {
                 if item.isVideo {
                     if let player = player {
-                        VideoPlayer(player: player)
-                            .ignoresSafeArea(edges: .horizontal)
+                        ZoomableVideoView(player: player)
+                            .ignoresSafeArea()
                     } else if isLoading {
-                        Spacer()
                         ProgressView().tint(.white)
-                        Spacer()
                     } else {
-                        Spacer()
                         Text("Video tidak bisa dimuat secara lokal.")
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.65))
-                        Spacer()
                     }
                 } else {
                     if let fullImage = fullImage {
-                        Image(uiImage: fullImage)
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(zoomScale)
-                            .gesture(
-                                MagnificationGesture()
-                                    .onChanged { value in
-                                        zoomScale = min(max(lastZoomScale * value, 1.0), 4.0)
-                                    }
-                                    .onEnded { _ in
-                                        lastZoomScale = zoomScale
-                                    }
-                            )
-                            .onTapGesture(count: 2) {
-                                withAnimation(.spring(response: 0.28)) {
-                                    if zoomScale > 1.05 {
-                                        zoomScale = 1.0
-                                        lastZoomScale = 1.0
-                                    } else {
-                                        zoomScale = 2.5
-                                        lastZoomScale = 2.5
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ZoomableImageView(image: fullImage)
+                            .ignoresSafeArea()
                     } else if isLoading {
-                        Spacer()
                         ProgressView().tint(.white)
-                        Spacer()
                     } else {
-                        Spacer()
                         Text("Foto tidak bisa dimuat.")
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.65))
-                        Spacer()
                     }
                 }
             }
 
-            // Top Close Bar
-            VStack {
+            // Overlay Top + Bottom Controls
+            VStack(spacing: 0) {
                 HStack {
                     Button {
                         player?.pause()
@@ -93,6 +68,18 @@ struct MediaDetailView: View {
                             .background(Color.black.opacity(0.6), in: Circle())
                     }
                     Spacer()
+                    if item.isVideo && player != nil {
+                        Button {
+                            isMuted.toggle()
+                            player?.isMuted = isMuted
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 40, height: 40)
+                                .background(Color.black.opacity(0.6), in: Circle())
+                        }
+                    }
                     if item.isFavorite {
                         Image(systemName: "heart.fill")
                             .font(.system(size: 16))
@@ -106,8 +93,62 @@ struct MediaDetailView: View {
 
                 Spacer()
 
-                // Bottom Info Card
-                VStack(alignment: .leading, spacing: 12) {
+                // Bottom Video Controls + Info Card
+                VStack(alignment: .leading, spacing: 10) {
+                    if item.isVideo, let player = player {
+                        HStack(spacing: 10) {
+                            Button {
+                                if isPlaying {
+                                    player.pause()
+                                    isPlaying = false
+                                } else {
+                                    if totalDuration > 0 && currentTime >= totalDuration - 0.1 {
+                                        player.seek(to: .zero)
+                                    }
+                                    player.play()
+                                    isPlaying = true
+                                }
+                            } label: {
+                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 34, height: 34)
+                                    .background(Theme.accent, in: Circle())
+                            }
+
+                            Text(formatClock(currentTime))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.white.opacity(0.85))
+                                .frame(width: 38, alignment: .trailing)
+
+                            Slider(
+                                value: Binding(
+                                    get: { currentTime },
+                                    set: { newVal in
+                                        currentTime = newVal
+                                        if !isDraggingSlider {
+                                            player.seek(to: CMTime(seconds: newVal, preferredTimescale: 600))
+                                        }
+                                    }
+                                ),
+                                in: 0...max(totalDuration, 0.1),
+                                onEditingChanged: { editing in
+                                    isDraggingSlider = editing
+                                    if !editing {
+                                        player.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
+                                    }
+                                }
+                            )
+                            .tint(Theme.accent)
+
+                            Text(formatClock(totalDuration))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.white.opacity(0.7))
+                                .frame(width: 38, alignment: .leading)
+                        }
+                        .padding(.bottom, 2)
+                    }
+
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.filename)
                             .font(.headline.weight(.bold))
@@ -118,7 +159,6 @@ struct MediaDetailView: View {
                             .foregroundColor(.white.opacity(0.68))
                     }
 
-                    // Pill badges
                     ChipFlowLayout(spacing: 6) {
                         detailPill(SizeFormat.string(item.fileSize), tint: Theme.accent.opacity(0.32))
                         detailPill(item.resolutionLabel, tint: Color.white.opacity(0.12))
@@ -133,6 +173,18 @@ struct MediaDetailView: View {
                         }
                         if item.isLivePhoto {
                             detailPill("Live Photo · Kompres di V2", tint: Theme.liveColor.opacity(0.28))
+                        }
+                    }
+
+                    if let est = item.estimatedSavingsBytes(using: library.settings) {
+                        if est > 0 {
+                            Text("Estimasi hemat: ~\(SizeFormat.string(est)) (\(library.settings.effectiveVideoCodec.title) / \(library.settings.effectivePhotoCodec.title))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(Theme.savings)
+                        } else if !item.isLivePhoto {
+                            Text("Perkiraan sudah optimal dengan preset saat ini.")
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.55))
                         }
                     }
 
@@ -172,16 +224,23 @@ struct MediaDetailView: View {
 
                         Button {
                             player?.pause()
+                            library.enqueueCompression([item])
                             dismiss()
                         } label: {
-                            Text("Kompres (MS3)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.white.opacity(0.55))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                Text(item.isLivePhoto ? "Skip (V2)" : "Kompres")
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(
+                                item.isLivePhoto ? Theme.cardElevated : Theme.accent,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
                         }
-                        .disabled(true)
+                        .disabled(item.isLivePhoto)
                     }
                 }
                 .padding(16)
@@ -198,6 +257,16 @@ struct MediaDetailView: View {
         .onDisappear {
             player?.pause()
             player = nil
+        }
+        .onReceive(timer) { _ in
+            guard let player = player, !isDraggingSlider else { return }
+            let t = CMTimeGetSeconds(player.currentTime())
+            if t.isFinite { currentTime = max(0, t) }
+            if let dur = player.currentItem?.duration {
+                let d = CMTimeGetSeconds(dur)
+                if d.isFinite && d > 0 { totalDuration = d }
+            }
+            isPlaying = player.timeControlStatus == .playing
         }
         .alert("Hapus item ini?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
@@ -228,6 +297,11 @@ struct MediaDetailView: View {
             .background(tint, in: Capsule())
     }
 
+    private func formatClock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
     private func loadMedia() {
         let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil)
         guard let asset = fetch.firstObject else {
@@ -245,7 +319,9 @@ struct MediaDetailView: View {
                     if let playerItem = playerItem {
                         let avPlayer = AVPlayer(playerItem: playerItem)
                         self.player = avPlayer
+                        self.totalDuration = item.duration
                         avPlayer.play()
+                        self.isPlaying = true
                     }
                 }
             }
@@ -254,7 +330,7 @@ struct MediaDetailView: View {
             options.isNetworkAccessAllowed = false
             options.deliveryMode = .highQualityFormat
             options.resizeMode = .none
-            let target = CGSize(width: 1600, height: 1600)
+            let target = CGSize(width: 2400, height: 2400)
             PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: target,
