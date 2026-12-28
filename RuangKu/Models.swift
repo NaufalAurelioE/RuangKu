@@ -41,6 +41,24 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum HistoryFilter: String, CaseIterable, Identifiable {
+    case all
+    case pendingReview
+    case completed
+    case skipped
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Semua"
+        case .pendingReview: return "Cek Mata"
+        case .completed: return "Selesai"
+        case .skipped: return "Dilewati"
+        }
+    }
+}
+
 enum MediaCategory: String, CaseIterable, Identifiable, Codable {
     case all
     case video
@@ -295,6 +313,7 @@ enum TargetFrameRate: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum TargetVideoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
+    case keepOriginal
     case hevc
     case h264
 
@@ -302,6 +321,7 @@ enum TargetVideoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
+        case .keepOriginal: return "Keep original"
         case .hevc: return "HEVC"
         case .h264: return "H.264"
         }
@@ -309,6 +329,7 @@ enum TargetVideoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum TargetPhotoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
+    case keepOriginal
     case heic
     case jpeg
 
@@ -316,6 +337,7 @@ enum TargetPhotoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
+        case .keepOriginal: return "Keep original"
         case .heic: return "HEIC"
         case .jpeg: return "JPEG"
         }
@@ -323,6 +345,7 @@ enum TargetPhotoCodec: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum TargetQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    case keepOriginal
     case high
     case medium
     case low
@@ -331,15 +354,16 @@ enum TargetQuality: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
+        case .keepOriginal: return "Keep original"
         case .high: return "High"
         case .medium: return "Balanced"
         case .low: return "Small"
         }
     }
 
-    /// Bits per pixel per frame baseline untuk HEVC
     var hevcBitsPerPixel: Double {
         switch self {
+        case .keepOriginal: return 0.056
         case .high: return 0.044
         case .medium: return 0.026
         case .low: return 0.015
@@ -348,6 +372,7 @@ enum TargetQuality: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var photoQuality: CGFloat {
         switch self {
+        case .keepOriginal: return 0.92
         case .high: return 0.86
         case .medium: return 0.72
         case .low: return 0.56
@@ -356,6 +381,7 @@ enum TargetQuality: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var jpegQuality: CGFloat {
         switch self {
+        case .keepOriginal: return 0.94
         case .high: return 0.90
         case .medium: return 0.78
         case .low: return 0.62
@@ -424,6 +450,34 @@ struct CompressionSettings: Codable, Equatable, Sendable {
         case .custom: return photoQuality
         }
     }
+
+    var isAllVideoKeepOriginal: Bool {
+        effectiveVideoResolution == .keepOriginal &&
+        effectiveVideoFrameRate == .keepOriginal &&
+        effectiveVideoCodec == .keepOriginal &&
+        effectiveVideoQuality == .keepOriginal
+    }
+
+    var isAllPhotoKeepOriginal: Bool {
+        effectivePhotoCodec == .keepOriginal &&
+        effectivePhotoQuality == .keepOriginal
+    }
+
+    func resolvedVideoCodec(for item: MediaItem) -> TargetVideoCodec {
+        let desired = effectiveVideoCodec
+        if desired == .keepOriginal {
+            return (item.codec?.uppercased() == "H.264") ? .h264 : .hevc
+        }
+        return desired
+    }
+
+    func resolvedPhotoCodec(for item: MediaItem) -> TargetPhotoCodec {
+        let desired = effectivePhotoCodec
+        if desired == .keepOriginal {
+            return (item.codec?.uppercased() == "JPEG") ? .jpeg : .heic
+        }
+        return desired
+    }
 }
 
 enum CompressionRecordStatus: String, Codable, Sendable {
@@ -443,7 +497,7 @@ struct CompressionRecord: Identifiable, Codable, Sendable {
     let originalBytes: Int64
     let compressedBytes: Int64?
     var status: CompressionRecordStatus
-    let reason: String?
+    var reason: String?
 
     var savedBytes: Int64 {
         guard let compressed = compressedBytes, status == .completed || status == .pendingReview else { return 0 }
@@ -562,12 +616,12 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
         return DateFormatHelper.longString(date)
     }
 
-    /// Estimasi penghematan realistis berdasarkan preset saat ini (bukan angka palsu 98%).
     func estimatedSavingsBytes(using settings: CompressionSettings) -> Int64? {
         if isLivePhoto { return nil }
         guard fileSize > 0 else { return nil }
 
         if isVideo {
+            if settings.isAllVideoKeepOriginal { return 0 }
             guard duration > 0, width > 0, height > 0 else { return nil }
             let origLong = Double(max(width, height))
             let origShort = Double(min(width, height))
@@ -587,7 +641,7 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
             }
             var bpp = settings.effectiveVideoQuality.hevcBitsPerPixel
             if outFPS <= 32 { bpp *= 1.15 }
-            if settings.effectiveVideoCodec == .h264 { bpp *= 1.55 }
+            if settings.resolvedVideoCodec(for: self) == .h264 { bpp *= 1.55 }
             let estVideoBitrate = min(max(outLong * outShort * outFPS * bpp, 500_000), 45_000_000)
             let estTotalBytes = Int64(((estVideoBitrate + 128_000) / 8.0) * duration)
             let saved = fileSize - estTotalBytes
@@ -595,20 +649,21 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
             let pct = Double(saved) / Double(fileSize) * 100.0
             return pct >= Double(settings.minSavingsPercent) ? saved : 0
         } else {
+            if settings.isAllPhotoKeepOriginal { return 0 }
             let c = (codec ?? "").uppercased()
             let quality = settings.effectivePhotoQuality
-            let targetHEIC = settings.effectivePhotoCodec == .heic
+            let targetHEIC = settings.resolvedPhotoCodec(for: self) == .heic
             var factor: Double = 1.0
             if targetHEIC {
                 if c == "JPEG" || c == "PNG" || c == "RAW" {
-                    factor = quality == .high ? 0.55 : (quality == .medium ? 0.40 : 0.28)
+                    factor = quality == .keepOriginal ? 0.62 : (quality == .high ? 0.55 : (quality == .medium ? 0.40 : 0.28))
                 } else if c == "HEIC" {
-                    factor = quality == .high ? 0.88 : (quality == .medium ? 0.68 : 0.48)
+                    factor = quality == .keepOriginal ? 0.96 : (quality == .high ? 0.88 : (quality == .medium ? 0.68 : 0.48))
                 } else {
                     factor = 0.65
                 }
             } else {
-                factor = quality == .high ? 0.90 : (quality == .medium ? 0.68 : 0.50)
+                factor = quality == .keepOriginal ? 0.95 : (quality == .high ? 0.90 : (quality == .medium ? 0.68 : 0.50))
             }
             let estSize = Int64(Double(fileSize) * factor)
             let saved = fileSize - estSize
