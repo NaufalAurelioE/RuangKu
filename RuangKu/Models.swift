@@ -400,6 +400,38 @@ struct CompressionSettings: Codable, Equatable, Sendable {
     var autoDeleteOriginal: Bool = false
     var minSavingsPercent: Int = 10
     var safetyBufferGB: Double = 1.0
+    var hideCompressedInLists: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case preset
+        case videoResolution
+        case videoFrameRate
+        case videoCodec
+        case videoQuality
+        case photoCodec
+        case photoQuality
+        case autoDeleteOriginal
+        case minSavingsPercent
+        case safetyBufferGB
+        case hideCompressedInLists
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try c.decodeIfPresent(CompressionPreset.self, forKey: .preset) ?? .custom
+        videoResolution = try c.decodeIfPresent(TargetVideoResolution.self, forKey: .videoResolution) ?? .keepOriginal
+        videoFrameRate = try c.decodeIfPresent(TargetFrameRate.self, forKey: .videoFrameRate) ?? .keepOriginal
+        videoCodec = try c.decodeIfPresent(TargetVideoCodec.self, forKey: .videoCodec) ?? .hevc
+        videoQuality = try c.decodeIfPresent(TargetQuality.self, forKey: .videoQuality) ?? .high
+        photoCodec = try c.decodeIfPresent(TargetPhotoCodec.self, forKey: .photoCodec) ?? .heic
+        photoQuality = try c.decodeIfPresent(TargetQuality.self, forKey: .photoQuality) ?? .high
+        autoDeleteOriginal = try c.decodeIfPresent(Bool.self, forKey: .autoDeleteOriginal) ?? false
+        minSavingsPercent = try c.decodeIfPresent(Int.self, forKey: .minSavingsPercent) ?? 10
+        safetyBufferGB = try c.decodeIfPresent(Double.self, forKey: .safetyBufferGB) ?? 1.0
+        hideCompressedInLists = try c.decodeIfPresent(Bool.self, forKey: .hideCompressedInLists) ?? true
+    }
 
     var effectiveVideoResolution: TargetVideoResolution {
         switch preset {
