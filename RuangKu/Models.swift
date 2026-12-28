@@ -41,25 +41,155 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
-enum MediaCategory: String, CaseIterable, Identifiable {
+enum MediaCategory: String, CaseIterable, Identifiable, Codable {
     case all
     case video
     case photo
     case livePhoto
     case screenshot
     case screenRecording
+    case favorite
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .all: return "Semua"
-        case .video: return "Video"
-        case .photo: return "Foto"
-        case .livePhoto: return "Live"
-        case .screenshot: return "Screenshot"
-        case .screenRecording: return "Rekaman"
+        case .all: return "All"
+        case .video: return "All Videos"
+        case .photo: return "All Photos"
+        case .livePhoto: return "Live Photos"
+        case .screenshot: return "Screenshots"
+        case .screenRecording: return "Screen rec."
+        case .favorite: return "Favorites"
         }
+    }
+}
+
+enum CodecFilter: String, CaseIterable, Identifiable {
+    case any
+    case hevc
+    case h264
+    case heic
+    case jpeg
+    case png
+    case other
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Any"
+        case .hevc: return "HEVC"
+        case .h264: return "H.264"
+        case .heic: return "HEIC"
+        case .jpeg: return "JPEG"
+        case .png: return "PNG"
+        case .other: return "Lainnya"
+        }
+    }
+}
+
+enum MinSizeFilter: Int64, CaseIterable, Identifiable {
+    case any = 0
+    case mb50 = 50_000_000
+    case mb100 = 100_000_000
+    case mb500 = 500_000_000
+    case gb1 = 1_000_000_000
+
+    var id: Int64 { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Any"
+        case .mb50: return "50 MB"
+        case .mb100: return "100 MB"
+        case .mb500: return "500 MB"
+        case .gb1: return "1 GB"
+        }
+    }
+}
+
+enum VideoLengthFilter: Double, CaseIterable, Identifiable {
+    case any = 0
+    case over30s = 30
+    case over1m = 60
+    case over2m = 120
+    case over5m = 300
+
+    var id: Double { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Any"
+        case .over30s: return "Over 30s"
+        case .over1m: return "Over 1 min"
+        case .over2m: return "Over 2 min"
+        case .over5m: return "Over 5 min"
+        }
+    }
+}
+
+enum VideoResolutionFilter: String, CaseIterable, Identifiable {
+    case any
+    case res4K
+    case res1080p
+    case res720pOrLower
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Any"
+        case .res4K: return "4K"
+        case .res1080p: return "1080p"
+        case .res720pOrLower: return "720p or lower"
+        }
+    }
+}
+
+enum ImageResolutionFilter: String, CaseIterable, Identifiable {
+    case any
+    case under4MP
+    case mp4to12
+    case mp12to24
+    case mp24Plus
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Any"
+        case .under4MP: return "Under 4 MP"
+        case .mp4to12: return "4–12 MP"
+        case .mp12to24: return "12–24 MP"
+        case .mp24Plus: return "24 MP+"
+        }
+    }
+}
+
+struct MediaFilterState: Equatable {
+    var category: MediaCategory = .all
+    var codec: CodecFilter = .any
+    var minSize: MinSizeFilter = .any
+    var videoLength: VideoLengthFilter = .any
+    var videoResolution: VideoResolutionFilter = .any
+    var imageResolution: ImageResolutionFilter = .any
+    var albumID: String? = nil
+
+    var activeFilterCount: Int {
+        var count = 0
+        if category != .all { count += 1 }
+        if codec != .any { count += 1 }
+        if minSize != .any { count += 1 }
+        if videoLength != .any { count += 1 }
+        if videoResolution != .any { count += 1 }
+        if imageResolution != .any { count += 1 }
+        if albumID != nil { count += 1 }
+        return count
+    }
+
+    mutating func reset() {
+        self = MediaFilterState()
     }
 }
 
@@ -94,6 +224,34 @@ enum SizeFormat {
     }
 }
 
+enum DateFormatHelper {
+    private static let shortFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "d MMM yyyy"
+        return f
+    }()
+
+    private static let longFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "d MMM yyyy · HH:mm"
+        return f
+    }()
+
+    static func string(_ date: Date) -> String {
+        shortFormatter.string(from: date)
+    }
+
+    static func longString(_ date: Date) -> String {
+        longFormatter.string(from: date)
+    }
+}
+
+struct AlbumInfo: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let count: Int
+}
+
 struct MediaItem: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let filename: String
@@ -107,6 +265,13 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
     let height: Int
     let duration: Double
     let creationDate: Date?
+    var codec: String?
+    var fps: Int?
+    var albumIDs: [String]
+
+    var megapixels: Double {
+        Double(width * height) / 1_000_000.0
+    }
 
     var resolutionLabel: String {
         let maxDim = max(width, height)
@@ -118,12 +283,16 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
             if maxDim >= 1200 || minDim >= 700 { return "720p" }
             return "\(minDim)p"
         } else {
-            let mp = Double(width * height) / 1_000_000.0
-            if mp >= 1.0 {
-                return String(format: "%.0f MP", mp)
+            if megapixels >= 1.0 {
+                return String(format: "%.0f MP", megapixels)
             }
             return "\(width)×\(height)"
         }
+    }
+
+    var formattedFPS: String? {
+        guard isVideo, let fps = fps, fps > 0 else { return nil }
+        return "\(fps) fps"
     }
 
     var formattedDuration: String? {
@@ -143,7 +312,12 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
         return DateFormatHelper.string(date)
     }
 
-    func matches(_ category: MediaCategory) -> Bool {
+    var formattedDateTime: String {
+        guard let date = creationDate else { return "-" }
+        return DateFormatHelper.longString(date)
+    }
+
+    func matchesCategory(_ category: MediaCategory) -> Bool {
         switch category {
         case .all: return true
         case .video: return isVideo
@@ -151,25 +325,67 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
         case .livePhoto: return isLivePhoto
         case .screenshot: return isScreenshot
         case .screenRecording: return isScreenRecording
+        case .favorite: return isFavorite
         }
     }
-}
 
-enum DateFormatHelper {
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "d MMM yyyy"
-        return f
-    }()
+    func matchesCodec(_ filter: CodecFilter) -> Bool {
+        guard filter != .any else { return true }
+        let c = (codec ?? "").uppercased()
+        switch filter {
+        case .any: return true
+        case .hevc: return c == "HEVC"
+        case .h264: return c == "H.264"
+        case .heic: return c == "HEIC"
+        case .jpeg: return c == "JPEG"
+        case .png: return c == "PNG"
+        case .other:
+            return !c.isEmpty && !["HEVC", "H.264", "HEIC", "JPEG", "PNG"].contains(c)
+        }
+    }
 
-    static func string(_ date: Date) -> String {
-        formatter.string(from: date)
+    func matchesVideoResolution(_ filter: VideoResolutionFilter) -> Bool {
+        guard filter != .any else { return true }
+        guard isVideo else { return false }
+        let maxDim = max(width, height)
+        let minDim = min(width, height)
+        switch filter {
+        case .any: return true
+        case .res4K: return maxDim >= 3800 || minDim >= 2100
+        case .res1080p: return (maxDim >= 1900 || minDim >= 1000) && !(maxDim >= 3800 || minDim >= 2100)
+        case .res720pOrLower: return minDim > 0 && !(maxDim >= 1900 || minDim >= 1000)
+        }
+    }
+
+    func matchesImageResolution(_ filter: ImageResolutionFilter) -> Bool {
+        guard filter != .any else { return true }
+        guard !isVideo else { return false }
+        let mp = megapixels
+        switch filter {
+        case .any: return true
+        case .under4MP: return mp < 4.0
+        case .mp4to12: return mp >= 4.0 && mp < 12.0
+        case .mp12to24: return mp >= 12.0 && mp < 24.0
+        case .mp24Plus: return mp >= 24.0
+        }
+    }
+
+    func matches(_ filter: MediaFilterState) -> Bool {
+        guard matchesCategory(filter.category) else { return false }
+        guard matchesCodec(filter.codec) else { return false }
+        if filter.minSize != .any && fileSize < filter.minSize.rawValue { return false }
+        if filter.videoLength != .any && (!isVideo || duration < filter.videoLength.rawValue) { return false }
+        if filter.videoResolution != .any && !matchesVideoResolution(filter.videoResolution) { return false }
+        if filter.imageResolution != .any && !matchesImageResolution(filter.imageResolution) { return false }
+        if let albumID = filter.albumID, !albumIDs.contains(albumID) { return false }
+        return true
     }
 }
 
 struct LibraryCachePayload: Codable, Sendable {
     let lastScanDate: Date
     let items: [MediaItem]
+    let albums: [AlbumInfo]
 }
 
 struct LibrarySummary {
@@ -177,6 +393,8 @@ struct LibrarySummary {
     var totalBytes: Int64 = 0
     var videoCount: Int = 0
     var videoBytes: Int64 = 0
+    var h264VideoCount: Int = 0
+    var h264VideoBytes: Int64 = 0
     var regularPhotoCount: Int = 0
     var regularPhotoBytes: Int64 = 0
     var livePhotoCount: Int = 0
@@ -194,6 +412,10 @@ struct LibrarySummary {
             if item.isVideo {
                 s.videoCount += 1
                 s.videoBytes += item.fileSize
+                if item.codec == "H.264" {
+                    s.h264VideoCount += 1
+                    s.h264VideoBytes += item.fileSize
+                }
                 if item.isScreenRecording {
                     s.screenRecordingCount += 1
                     s.screenRecordingBytes += item.fileSize
