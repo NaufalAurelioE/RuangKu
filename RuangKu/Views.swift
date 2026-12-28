@@ -591,7 +591,7 @@ struct ReportView: View {
                 }
 
                 if let date = library.lastScanDate {
-                    Text("RuangKu V1 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
+                    Text("RuangKu V1.1 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.top, 4)
@@ -865,30 +865,44 @@ struct ScrollListView: View {
     @State private var deleteError: String?
     @State private var showUndoSheet: Bool = false
 
-    private var filteredItems: [MediaItem] {
+    private var computedResult: (visible: [MediaItem], hiddenCount: Int) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = library.items.filter { item in
-            guard item.matches(filter) else { return false }
-            if query.isEmpty { return true }
-            return item.filename.lowercased().contains(query)
-                || item.formattedDate.lowercased().contains(query)
-                || item.resolutionLabel.lowercased().contains(query)
-                || (item.codec?.lowercased().contains(query) ?? false)
+        var visible: [MediaItem] = []
+        var hiddenCount = 0
+
+        for item in library.items {
+            guard item.matches(filter) else { continue }
+            if !query.isEmpty {
+                let matchesQuery = item.filename.lowercased().contains(query)
+                    || item.formattedDate.lowercased().contains(query)
+                    || item.resolutionLabel.lowercased().contains(query)
+                    || (item.codec?.lowercased().contains(query) ?? false)
+                if !matchesQuery { continue }
+            }
+            if library.isHiddenFromReviewLists(item.id) {
+                hiddenCount += 1
+                continue
+            }
+            visible.append(item)
         }
+
         switch sortOrder {
         case .largest:
-            return filtered.sorted { $0.fileSize > $1.fileSize }
+            visible.sort { $0.fileSize > $1.fileSize }
         case .smallest:
-            return filtered.sorted { $0.fileSize < $1.fileSize }
+            visible.sort { $0.fileSize < $1.fileSize }
         case .newest:
-            return filtered.sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+            visible.sort { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
         case .oldest:
-            return filtered.sorted { ($0.creationDate ?? .distantFuture) < ($1.creationDate ?? .distantFuture) }
+            visible.sort { ($0.creationDate ?? .distantFuture) < ($1.creationDate ?? .distantFuture) }
         }
+        return (visible, hiddenCount)
     }
 
     var body: some View {
-        let displayed = filteredItems
+        let res = computedResult
+        let displayed = res.visible
+        let hiddenCount = res.hiddenCount
         let totalDisplayedBytes = displayed.reduce(Int64(0)) { $0 + $1.fileSize }
         let chosen = library.items.filter { selectedIDs.contains($0.id) }
         let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.fileSize }
@@ -916,9 +930,14 @@ struct ScrollListView: View {
                         Text("Scroll")
                             .font(.system(size: 26, weight: .bold))
                             .foregroundColor(.white)
-                        Text("\(displayed.count) item · \(SizeFormat.string(totalDisplayedBytes))")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.65))
+                        Text(
+                            hiddenCount > 0
+                            ? "\(displayed.count) item · \(SizeFormat.string(totalDisplayedBytes)) · \(hiddenCount) disembunyikan"
+                            : "\(displayed.count) item · \(SizeFormat.string(totalDisplayedBytes))"
+                        )
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
                     }
 
                     Spacer()
