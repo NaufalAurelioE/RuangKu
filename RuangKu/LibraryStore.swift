@@ -66,6 +66,34 @@ final class LibraryStore: ObservableObject {
         history.filter { $0.status == .pendingReview }.count
     }
 
+    /// ID item yang disembunyikan dari Scroll/Swipe saat toggle aktif:
+    /// - pendingReview: baik asli maupun hasil kompres (menunggu di History -> Cek Mata)
+    /// - completed: hasil kompresi saja (agar tidak dikompres ulang)
+    var compressedOrPendingIDs: Set<String> {
+        var ids = Set<String>()
+        for rec in history {
+            switch rec.status {
+            case .pendingReview:
+                ids.insert(rec.originalID)
+                if let newID = rec.newID {
+                    ids.insert(newID)
+                }
+            case .completed:
+                if let newID = rec.newID {
+                    ids.insert(newID)
+                }
+            case .skipped, .failed:
+                break
+            }
+        }
+        return ids
+    }
+
+    func isHiddenFromReviewLists(_ id: String) -> Bool {
+        guard settings.hideCompressedInLists else { return false }
+        return compressedOrPendingIDs.contains(id)
+    }
+
     var isAuthorized: Bool {
         authStatus == .authorized || authStatus == .limited
     }
@@ -293,7 +321,6 @@ final class LibraryStore: ObservableObject {
         runCompressionLoop()
     }
 
-    /// Membatalkan item dari antrean jika masih menunggu giliran (atau satu-satunya item yang sedang berjalan).
     @discardableResult
     func removeFromQueue(id: String) -> Bool {
         guard isCompressing else { return false }
@@ -738,6 +765,30 @@ final class LibraryStore: ObservableObject {
             let removedItems = items.filter { deletedIDSet.contains($0.id) }
             items.removeAll { deletedIDSet.contains($0.id) }
             recentlyDeletedBatch = removedItems
+
+            // Auto-sinkron status History jika file asli/kompres dihapus manual
+            var historyChanged = false
+            for idx in history.indices where history[idx].status == .pendingReview {
+                let origDeleted = deletedIDSet.contains(history[idx].originalID)
+                let newDeleted = history[idx].newID.map { deletedIDSet.contains($0) } ?? false
+                if origDeleted && newDeleted {
+                    history[idx].status = .skipped
+                    history[idx].reason = "File asli & hasil kompres sudah dihapus"
+                    historyChanged = true
+                } else if origDeleted {
+                    history[idx].status = .completed
+                    history[idx].reason = "File asli sudah dihapus"
+                    historyChanged = true
+                } else if newDeleted {
+                    history[idx].status = .skipped
+                    history[idx].reason = "File hasil kompres sudah dihapus"
+                    historyChanged = true
+                }
+            }
+            if historyChanged {
+                saveHistory()
+            }
+
             saveCache()
             updateDeviceStorage()
             return (true, removedItems.count, nil)
