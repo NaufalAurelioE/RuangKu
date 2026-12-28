@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import Photos
 import SwiftUI
+import UIKit
 
 private final class ResumeOnceGuard: @unchecked Sendable {
     private let lock = NSLock()
@@ -35,8 +36,30 @@ final class LibraryStore: ObservableObject {
     @Published var deviceTotalBytes: Int64 = 0
     @Published var recentlyDeletedBatch: [MediaItem] = []
 
+    // Settings & History
+    @Published var settings: CompressionSettings {
+        didSet { saveSettings() }
+    }
+    @Published var history: [CompressionRecord] = []
+
+    // Compression Queue
+    @Published var queueItems: [MediaItem] = []
+    @Published var isCompressing: Bool = false
+    @Published var isQueuePaused: Bool = false
+    @Published var currentQueueIndex: Int = 0
+    @Published var currentItemProgress: Double = 0
+    @Published var currentItemName: String = ""
+    @Published var queueCompletedCount: Int = 0
+    @Published var queueSkippedCount: Int = 0
+    @Published var queueFailedCount: Int = 0
+    @Published var queueSavedBytes: Int64 = 0
+
     var summary: LibrarySummary {
         LibrarySummary.build(from: items)
+    }
+
+    var totalHistorySavedBytes: Int64 {
+        history.reduce(0) { $0 + $1.savedBytes }
     }
 
     var isAuthorized: Bool {
@@ -49,12 +72,29 @@ final class LibraryStore: ObservableObject {
         return dir.appendingPathComponent("ruangku_index_v2.json")
     }()
 
+    private let historyURL: URL = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return dir.appendingPathComponent("ruangku_history_v1.json")
+    }()
+
+    private let settingsKey = "ruangku_compression_settings_v1"
+
     private var enrichTask: Task<Void, Never>?
+    private var compressionTask: Task<Void, Never>?
+    private var currentCancelToken: CompressionCancelToken?
 
     init() {
         self.authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if let raw = UserDefaults.standard.data(forKey: settingsKey),
+           let decoded = try? JSONDecoder().decode(CompressionSettings.self, from: raw) {
+            self.settings = decoded
+        } else {
+            self.settings = CompressionSettings()
+        }
         updateDeviceStorage()
         loadCache()
+        loadHistory()
         if isAuthorized {
             if items.isEmpty {
                 startScan()
@@ -97,6 +137,12 @@ final class LibraryStore: ObservableObject {
         return item.albumIDs.compactMap { dict[$0] }
     }
 
+    private func saveSettings() {
+        if let encoded = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(encoded, forKey: settingsKey)
+        }
+    }
+
     private func loadCache() {
         guard let data = try? Data(contentsOf: cacheURL),
               let payload = try? JSONDecoder().decode(LibraryCachePayload.self, from: data) else {
@@ -121,6 +167,187 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    private func loadHistory() {
+        guard let data = try? Data(contentsOf: historyURL),
+              let decoded = try? JSONDecoder().decode([CompressionRecord].self, from: data) else {
+            return
+        }
+        self.history = decoded
+    }
+
+    private func saveHistory() {
+        let snapshot = history
+        let url = historyURL
+        Task.detached(priority: .utility) {
+            if let encoded = try? JSONEncoder().encode(snapshot) {
+                try? encoded.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        saveHistory()
+    }
+
+    // MARK: - Compression Queue
+
+    func enqueueCompression(_ targets: [MediaItem]) {
+        guard !targets.isEmpty else { return }
+        let existingIDs = Set(queueItems.map { $0.id })
+        let fresh = targets.filter { !existingIDs.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+
+        if isCompressing {
+            queueItems.append(contentsOf: fresh)
+            return
+        }
+
+        queueItems = fresh
+        currentQueueIndex = 0
+        currentItemProgress = 0
+        queueCompletedCount = 0
+        queueSkippedCount = 0
+        queueFailedCount = 0
+        queueSavedBytes = 0
+        isQueuePaused = false
+        isCompressing = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        runCompressionLoop()
+    }
+
+    func togglePauseQueue() {
+        isQueuePaused.toggle()
+        if isQueuePaused {
+            UIApplication.shared.isIdleTimerDisabled = false
+        } else if isCompressing {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+    }
+
+    func cancelQueue() {
+        currentCancelToken?.cancel()
+        compressionTask?.cancel()
+        isCompressing = false
+        isQueuePaused = false
+        currentItemProgress = 0
+        currentItemName = ""
+        queueItems.removeAll()
+        UIApplication.shared.isIdleTimerDisabled = false
+        updateDeviceStorage()
+    }
+
+    private func runCompressionLoop() {
+        compressionTask?.cancel()
+        compressionTask = Task {
+            while currentQueueIndex < queueItems.count {
+                if Task.isCancelled { break }
+                while isQueuePaused {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    if Task.isCancelled { break }
+                }
+                if Task.isCancelled { break }
+
+                updateDeviceStorage()
+                let item = queueItems[currentQueueIndex]
+                currentItemName = item.filename
+                currentItemProgress = 0
+
+                let cancelToken = CompressionCancelToken()
+                currentCancelToken = cancelToken
+                let currentSettings = settings
+                let freeBytes = deviceFreeBytes
+
+                let result = await CompressionEngine.compress(
+                    item: item,
+                    settings: currentSettings,
+                    deviceFreeBytes: freeBytes,
+                    cancelToken: cancelToken
+                ) { progress in
+                    Task { @MainActor in
+                        self.currentItemProgress = progress
+                    }
+                }
+
+                currentCancelToken = nil
+                if Task.isCancelled { break }
+
+                let record = CompressionRecord(
+                    id: UUID(),
+                    date: Date(),
+                    originalID: item.id,
+                    newID: result.newAssetID,
+                    filename: item.filename,
+                    isVideo: item.isVideo,
+                    originalBytes: item.fileSize,
+                    compressedBytes: result.compressedBytes,
+                    status: result.status,
+                    reason: result.reason
+                )
+                history.insert(record, at: 0)
+                saveHistory()
+
+                switch result.status {
+                case .completed:
+                    queueCompletedCount += 1
+                    queueSavedBytes += record.savedBytes
+                    items.removeAll { $0.id == item.id }
+                    if let newID = result.newAssetID, let newSize = result.compressedBytes {
+                        let newItem = makeUpdatedItem(from: item, newID: newID, newSize: newSize, settings: currentSettings)
+                        items.insert(newItem, at: 0)
+                    }
+                    saveCache()
+                case .pendingReview:
+                    queueCompletedCount += 1
+                    queueSavedBytes += record.savedBytes
+                    if let newID = result.newAssetID, let newSize = result.compressedBytes {
+                        let newItem = makeUpdatedItem(from: item, newID: newID, newSize: newSize, settings: currentSettings)
+                        items.insert(newItem, at: 0)
+                        saveCache()
+                    }
+                case .skipped:
+                    queueSkippedCount += 1
+                case .failed:
+                    queueFailedCount += 1
+                }
+
+                currentQueueIndex += 1
+                updateDeviceStorage()
+            }
+
+            isCompressing = false
+            isQueuePaused = false
+            currentItemProgress = 0
+            UIApplication.shared.isIdleTimerDisabled = false
+            updateDeviceStorage()
+        }
+    }
+
+    private func makeUpdatedItem(from original: MediaItem, newID: String, newSize: Int64, settings: CompressionSettings) -> MediaItem {
+        let newCodec: String = original.isVideo
+            ? settings.effectiveVideoCodec.title
+            : settings.effectivePhotoCodec.title
+        return MediaItem(
+            id: newID,
+            filename: original.filename,
+            isVideo: original.isVideo,
+            isLivePhoto: false,
+            isScreenshot: original.isScreenshot,
+            isScreenRecording: original.isScreenRecording,
+            isFavorite: original.isFavorite,
+            fileSize: newSize,
+            width: original.width,
+            height: original.height,
+            duration: original.duration,
+            creationDate: original.creationDate,
+            codec: newCodec,
+            fps: original.fps,
+            albumIDs: original.albumIDs
+        )
+    }
+
+    // MARK: - Gallery Scanner
+
     func startScan() {
         guard !isScanning, isAuthorized else { return }
         enrichTask?.cancel()
@@ -132,7 +359,6 @@ final class LibraryStore: ObservableObject {
         totalToScan = 0
         updateDeviceStorage()
 
-        // Pertahankan cache codec/fps video lama agar scan ulang tetap cepat
         var existingVideoMeta: [String: (codec: String?, fps: Int?)] = [:]
         for item in items where item.isVideo && (item.codec != nil || item.fps != nil) {
             existingVideoMeta[item.id] = (item.codec, item.fps)
@@ -142,7 +368,6 @@ final class LibraryStore: ObservableObject {
         let preservedMeta = existingVideoMeta
 
         Task.detached(priority: .userInitiated) {
-            // 1. Pre-fetch daftar album buatan pengguna
             var albumInfos: [AlbumInfo] = []
             var assetToAlbums: [String: [String]] = [:]
 
@@ -160,7 +385,6 @@ final class LibraryStore: ObservableObject {
             }
             albumInfos.sort { $0.count > $1.count }
 
-            // 2. Fetch semua aset User Library
             let fetchOptions = PHFetchOptions()
             fetchOptions.includeAssetSourceTypes = [.typeUserLibrary]
             fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -385,7 +609,7 @@ final class LibraryStore: ObservableObject {
 
     nonisolated private static func mapVideoCodec(_ subType: CMVideoCodecType) -> String {
         switch subType {
-        case kCMVideoCodecType_HEVC, kCMVideoCodecType_HEVCWithAlpha, 0x68657631: // 'hev1'
+        case kCMVideoCodecType_HEVC, kCMVideoCodecType_HEVCWithAlpha, 0x68657631:
             return "HEVC"
         case kCMVideoCodecType_H264:
             return "H.264"
