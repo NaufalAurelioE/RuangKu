@@ -28,7 +28,11 @@ struct SwipeReviewView: View {
     @State private var errorMessage: String?
 
     private var queue: [MediaItem] {
-        let filtered = library.items.filter { $0.matches(filter) && !skippedIDs.contains($0.id) }
+        let filtered = library.items.filter {
+            $0.matches(filter) &&
+            !skippedIDs.contains($0.id) &&
+            !library.isHiddenFromReviewLists($0.id)
+        }
         switch sortOrder {
         case .largest:
             return filtered.sorted { $0.fileSize > $1.fileSize }
