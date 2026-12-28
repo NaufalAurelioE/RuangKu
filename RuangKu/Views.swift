@@ -5,7 +5,7 @@ import UIKit
 struct RootView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var selectedTab: AppTab = .report
-    @State private var scrollFilter: MediaCategory = .all
+    @State private var scrollFilter: MediaFilterState = MediaFilterState()
 
     var body: some View {
         ZStack {
@@ -26,8 +26,8 @@ struct RootView: View {
         Group {
             switch selectedTab {
             case .report:
-                ReportView(onJumpToScroll: { category in
-                    scrollFilter = category
+                ReportView(onJumpToFilter: { newFilter in
+                    scrollFilter = newFilter
                     selectedTab = .scroll
                 })
             case .swipe:
@@ -37,7 +37,7 @@ struct RootView: View {
                     subtitle: "Akan hadir di Milestone 4: geser cepat untuk Hapus, Kompres, atau Lewati."
                 )
             case .scroll:
-                ScrollListView(selectedCategory: $scrollFilter)
+                ScrollListView(filter: $scrollFilter)
             case .history:
                 PlaceholderTabView(
                     icon: "clock.arrow.circlepath",
@@ -50,9 +50,25 @@ struct RootView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if library.isScanning {
-                    ScanningBannerView()
-                        .padding(.horizontal, 16)
+                    ScanningBannerView(
+                        text: library.scanStatusText,
+                        current: library.scannedCount,
+                        total: library.totalToScan,
+                        progress: library.scanProgress
+                    )
+                    .padding(.horizontal, 16)
+                } else if library.isEnrichingVideos {
+                    ScanningBannerView(
+                        text: "Membaca FPS & codec video...",
+                        current: library.enrichedVideoCount,
+                        total: library.totalVideosToEnrich,
+                        progress: library.totalVideosToEnrich > 0
+                            ? Double(library.enrichedVideoCount) / Double(library.totalVideosToEnrich)
+                            : 0
+                    )
+                    .padding(.horizontal, 16)
                 }
+
                 CustomTabBar(selectedTab: $selectedTab)
                     .padding(.horizontal, 18)
                     .padding(.bottom, 6)
@@ -151,7 +167,10 @@ struct PermissionView: View {
 }
 
 struct ScanningBannerView: View {
-    @EnvironmentObject private var library: LibraryStore
+    let text: String
+    let current: Int
+    let total: Int
+    let progress: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -159,15 +178,15 @@ struct ScanningBannerView: View {
                 ProgressView()
                     .tint(Theme.accent)
                     .scaleEffect(0.8)
-                Text("Memindai galeri...")
+                Text(text)
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Text("\(library.scannedCount) / \(library.totalToScan)")
+                Text("\(current) / \(total)")
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.white.opacity(0.75))
             }
-            ProgressView(value: library.scanProgress)
+            ProgressView(value: min(max(progress, 0), 1))
                 .tint(Theme.accent)
         }
         .padding(.horizontal, 14)
@@ -215,7 +234,7 @@ struct CustomTabBar: View {
 
 struct ReportView: View {
     @EnvironmentObject private var library: LibraryStore
-    let onJumpToScroll: (MediaCategory) -> Void
+    let onJumpToFilter: (MediaFilterState) -> Void
 
     var body: some View {
         let summary = library.summary
@@ -269,7 +288,7 @@ struct ReportView: View {
                                 .foregroundColor(.white.opacity(0.6))
                             Text(SizeFormat.string(library.deviceFreeBytes))
                                 .font(.headline)
-                                .foregroundColor(.white)
+                                .foregroundColor(library.deviceFreeBytes < 5_000_000_000 ? Theme.danger : .white)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
@@ -290,6 +309,42 @@ struct ReportView: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(Theme.border, lineWidth: 1)
                 )
+
+                // H.264 highlight card (best candidates for visually lossless compression)
+                if summary.h264VideoCount > 0 {
+                    Button {
+                        var f = MediaFilterState()
+                        f.category = .video
+                        f.codec = .h264
+                        onJumpToFilter(f)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(Theme.savings)
+                                .frame(width: 42, height: 42)
+                                .background(Theme.savings.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(summary.h264VideoCount) Video H.264 Siap Dikompres")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Text("\(SizeFormat.string(summary.h264VideoBytes)) · paling hemat ke HEVC")
+                                    .font(.caption)
+                                    .foregroundColor(Theme.savings)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.white.opacity(0.4))
+                        }
+                        .padding(14)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Theme.savings.opacity(0.32), lineWidth: 1)
+                        )
+                    }
+                }
 
                 // Quick Jump Cards
                 VStack(spacing: 10) {
@@ -335,7 +390,7 @@ struct ReportView: View {
                 }
 
                 if let date = library.lastScanDate {
-                    Text("Milestone 1 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
+                    Text("Milestone 2 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.top, 4)
@@ -375,7 +430,9 @@ struct ReportView: View {
         target: MediaCategory
     ) -> some View {
         Button {
-            onJumpToScroll(target)
+            var f = MediaFilterState()
+            f.category = target
+            onJumpToFilter(f)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -436,7 +493,7 @@ struct StorageArcGauge: View {
                         clockwise: false
                     )
                 }
-                .stroke(Color.white.opacity(0.08), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(Color.white.opacity(0.08), style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
 
                 ForEach(Array(buildArcs(segments: segments).enumerated()), id: \.offset) { _, arc in
                     Path { path in
@@ -470,18 +527,28 @@ struct StorageArcGauge: View {
 
 struct ScrollListView: View {
     @EnvironmentObject private var library: LibraryStore
-    @Binding var selectedCategory: MediaCategory
+    @Binding var filter: MediaFilterState
+
     @State private var sortOrder: SortOrder = .largest
     @State private var searchText: String = ""
+    @State private var showFiltersSheet: Bool = false
+    @State private var previewItem: MediaItem?
+    @State private var isSelecting: Bool = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var showDeleteConfirm: Bool = false
+    @State private var isDeleting: Bool = false
+    @State private var deleteError: String?
+    @State private var showUndoSheet: Bool = false
 
     private var filteredItems: [MediaItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = library.items.filter { item in
-            guard item.matches(selectedCategory) else { return false }
+            guard item.matches(filter) else { return false }
             if query.isEmpty { return true }
             return item.filename.lowercased().contains(query)
                 || item.formattedDate.lowercased().contains(query)
                 || item.resolutionLabel.lowercased().contains(query)
+                || (item.codec?.lowercased().contains(query) ?? false)
         }
         switch sortOrder {
         case .largest:
@@ -495,116 +562,357 @@ struct ScrollListView: View {
         }
     }
 
+    private func selectedItems(from displayed: [MediaItem]) -> [MediaItem] {
+        library.items.filter { selectedIDs.contains($0.id) }
+    }
+
     var body: some View {
         let displayed = filteredItems
         let totalDisplayedBytes = displayed.reduce(Int64(0)) { $0 + $1.fileSize }
+        let chosen = selectedItems(from: displayed)
+        let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.fileSize }
 
-        VStack(spacing: 12) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Scroll")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundColor(.white)
-                    Text("\(displayed.count) item · \(SizeFormat.string(totalDisplayedBytes))")
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.65))
-                }
-                Spacer()
-                Button {
-                    library.startScan()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.card, in: Circle())
-                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
-                }
-                .disabled(library.isScanning)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-
-            // Search bar
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundColor(.white.opacity(0.45))
-                TextField("Cari nama file, tanggal, atau 4K...", text: $searchText)
-                    .foregroundColor(.white)
-                    .autocorrectionDisabled()
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.border, lineWidth: 1))
-            .padding(.horizontal, 16)
-
-            // Category chips
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(MediaCategory.allCases) { category in
-                        let active = selectedCategory == category
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 11) {
+                // Header
+                HStack(spacing: 10) {
+                    if !library.recentlyDeletedBatch.isEmpty {
                         Button {
-                            selectedCategory = category
+                            showUndoSheet = true
                         } label: {
-                            Text(category.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(active ? .white : .white.opacity(0.75))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(active ? Theme.accent : Theme.card, in: Capsule())
-                                .overlay(Capsule().stroke(Theme.border, lineWidth: active ? 0 : 1))
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.uturn.backward")
+                                Text("Undo")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Theme.cardElevated, in: Capsule())
                         }
                     }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Scroll")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(.white)
+                        Text("\(displayed.count) item · \(SizeFormat.string(totalDisplayedBytes))")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                    }
+
+                    Spacer()
+
+                    Button {
+                        library.startScan()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Theme.card, in: Circle())
+                            .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                    }
+                    .disabled(library.isScanning)
                 }
                 .padding(.horizontal, 16)
-            }
+                .padding(.top, 8)
 
-            // Sort Picker
-            Picker("Urutkan", selection: $sortOrder) {
-                ForEach(SortOrder.allCases) { order in
-                    Text(order.title).tag(order)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-
-            // Items List
-            if displayed.isEmpty {
-                Spacer()
-                Text(library.isScanning ? "Sedang memindai galeri..." : "Tidak ada item yang cocok.")
-                    .font(.subheadline)
-                    .foregroundColor(.white.opacity(0.6))
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(displayed) { item in
-                            MediaRowCard(item: item)
+                // Search bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(.white.opacity(0.45))
+                    TextField("Cari nama file, tanggal, H.264, 4K...", text: $searchText)
+                        .foregroundColor(.white)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.white.opacity(0.45))
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                .padding(.horizontal, 16)
+
+                // Action Row: Filters | Select | Select Top X
+                HStack(spacing: 8) {
+                    Button {
+                        showFiltersSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                            Text(filter.activeFilterCount > 0 ? "Filters (\(filter.activeFilterCount))" : "Filters")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(filter.activeFilterCount > 0 ? Theme.accent : Theme.card, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.border, lineWidth: filter.activeFilterCount > 0 ? 0 : 1))
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isSelecting.toggle()
+                            if !isSelecting {
+                                selectedIDs.removeAll()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isSelecting ? "xmark.circle" : "checkmark.circle")
+                            Text(isSelecting ? "Batal" : "Select")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(isSelecting ? Theme.cardElevated : Theme.card, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    }
+
+                    Menu {
+                        Button("Pilih 10 teratas") { selectTop(10, from: displayed) }
+                        Button("Pilih 50 teratas") { selectTop(50, from: displayed) }
+                        Button("Pilih 100 teratas") { selectTop(100, from: displayed) }
+                        Button("Pilih 500 teratas") { selectTop(500, from: displayed) }
+                        Divider()
+                        Button("Pilih semua (\(displayed.count))") { selectTop(displayed.count, from: displayed) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checklist")
+                            Text("Select top")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Theme.card, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+
+                // Sort Picker
+                Picker("Urutkan", selection: $sortOrder) {
+                    ForEach(SortOrder.allCases) { order in
+                        Text(order.title).tag(order)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+
+                // Items List
+                if displayed.isEmpty {
+                    Spacer()
+                    Text(library.isScanning ? "Sedang memindai galeri..." : "Tidak ada item yang cocok.")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.6))
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(displayed) { item in
+                                let isChosen = selectedIDs.contains(item.id)
+                                Button {
+                                    if isSelecting {
+                                        if isChosen {
+                                            selectedIDs.remove(item.id)
+                                        } else {
+                                            selectedIDs.insert(item.id)
+                                        }
+                                    } else {
+                                        previewItem = item
+                                    }
+                                } label: {
+                                    MediaRowCard(
+                                        item: item,
+                                        isSelecting: isSelecting,
+                                        isSelected: isChosen
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, isSelecting && !selectedIDs.isEmpty ? 90 : 18)
+                    }
                 }
             }
+
+            // Floating Multi-Select Action Bar
+            if isSelecting && !selectedIDs.isEmpty {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(chosen.count) dipilih")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.white)
+                        Text(SizeFormat.string(chosenBytes))
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.75))
+                    }
+                    Spacer()
+                    Button {
+                        showDeleteConfirm = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isDeleting {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "trash.fill")
+                            }
+                            Text("Hapus (\(chosen.count))")
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(Theme.danger, in: Capsule())
+                    }
+                    .disabled(isDeleting)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Theme.border, lineWidth: 1)
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+        }
+        .sheet(isPresented: $showFiltersSheet) {
+            FiltersSheetView(filter: $filter)
+                .environmentObject(library)
+        }
+        .fullScreenCover(item: $previewItem) { item in
+            MediaDetailView(item: item)
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $showUndoSheet) {
+            UndoBatchSheet(items: library.recentlyDeletedBatch)
+        }
+        .alert("Hapus \(chosen.count) item?", isPresented: $showDeleteConfirm) {
+            Button("Batal", role: .cancel) {}
+            Button("Hapus ke Recently Deleted", role: .destructive) {
+                Task {
+                    isDeleting = true
+                    let result = await library.deleteItems(chosen)
+                    isDeleting = false
+                    if result.success {
+                        selectedIDs.removeAll()
+                        isSelecting = false
+                    } else if let err = result.errorMessage {
+                        deleteError = err
+                    }
+                }
+            }
+        } message: {
+            Text("Total \(SizeFormat.string(chosenBytes)) akan dipindahkan ke Recently Deleted (masih aman 30 hari di Apple Photos).")
+        }
+        .alert("Gagal Menghapus", isPresented: Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteError ?? "")
+        }
+    }
+
+    private func selectTop(_ count: Int, from displayed: [MediaItem]) {
+        isSelecting = true
+        selectedIDs = Set(displayed.prefix(count).map { $0.id })
+    }
+}
+
+struct UndoBatchSheet: View {
+    let items: [MediaItem]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Baru Dihapus")
+                        .font(.title3.weight(.bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.cardElevated, in: Circle())
+                    }
+                }
+
+                Text("Aturan iOS tidak mengizinkan aplikasi luar mengembalikan file secara otomatis. Semua item ini tersimpan aman di album **Recently Deleted** di Apple Photos selama 30 hari.")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.72))
+
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(items) { item in
+                            HStack {
+                                Text(item.filename)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(SizeFormat.string(item.fileSize))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.white.opacity(0.65))
+                            }
+                            .padding(12)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+
+                Button {
+                    if let url = URL(string: "photos-redirect://") {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Text("Buka Apple Photos (Recently Deleted)")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(Theme.accent, in: Capsule())
+                }
+            }
+            .padding(18)
         }
     }
 }
 
 struct MediaRowCard: View {
     let item: MediaItem
+    let isSelecting: Bool
+    let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 12) {
+            if isSelecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundColor(isSelected ? Theme.accent : .white.opacity(0.35))
+            }
+
             AssetThumbnailView(
                 assetID: item.id,
                 isVideo: item.isVideo,
@@ -621,9 +929,19 @@ struct MediaRowCard: View {
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.6))
 
-                HStack(spacing: 6) {
+                ChipFlowLayout(spacing: 5) {
                     infoPill(text: SizeFormat.string(item.fileSize), tint: Theme.accent.opacity(0.28), textColor: .white)
                     infoPill(text: item.resolutionLabel, tint: Color.white.opacity(0.08), textColor: .white.opacity(0.85))
+                    if let fps = item.formattedFPS {
+                        infoPill(text: fps, tint: Color.white.opacity(0.08), textColor: .white.opacity(0.85))
+                    }
+                    if let codec = item.codec {
+                        infoPill(
+                            text: codec,
+                            tint: codec == "H.264" ? Theme.screenshotColor.opacity(0.24) : Color.white.opacity(0.08),
+                            textColor: codec == "H.264" ? Theme.screenshotColor : .white.opacity(0.85)
+                        )
+                    }
                     if let duration = item.formattedDuration {
                         infoPill(text: duration, tint: Color.white.opacity(0.08), textColor: .white.opacity(0.85))
                     }
@@ -636,10 +954,10 @@ struct MediaRowCard: View {
             Spacer(minLength: 0)
         }
         .padding(10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(isSelected ? Theme.accent.opacity(0.14) : Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1)
+                .stroke(isSelected ? Theme.accent.opacity(0.6) : Theme.border, lineWidth: 1)
         )
     }
 
