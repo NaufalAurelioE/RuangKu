@@ -14,10 +14,126 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Show Xcode version
         run: xcodebuild -version
+
+      - name: Generate RuangKu App Icon
+        run: |
+          mkdir -p RuangKu/Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > /tmp/gen_icon.swift
+          import CoreGraphics
+          import Foundation
+          import ImageIO
+          import UniformTypeIdentifiers
+
+          let size = 1024
+          let colorSpace = CGColorSpaceCreateDeviceRGB()
+          let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
+          guard let ctx = CGContext(
+              data: nil,
+              width: size,
+              height: size,
+              bitsPerComponent: 8,
+              bytesPerRow: 0,
+              space: colorSpace,
+              bitmapInfo: bitmapInfo
+          ) else { fatalError("CGContext failed") }
+
+          // Background dark navy gradient
+          let bgColors = [
+              CGColor(red: 0.04, green: 0.08, blue: 0.19, alpha: 1.0),
+              CGColor(red: 0.07, green: 0.15, blue: 0.34, alpha: 1.0)
+          ] as CFArray
+          if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
+              ctx.drawLinearGradient(
+                  bgGrad,
+                  start: CGPoint(x: 0, y: CGFloat(size)),
+                  end: CGPoint(x: CGFloat(size), y: 0),
+                  options: []
+              )
+          }
+
+          // Subtle glowing circle behind emblem
+          let center = CGPoint(x: 512, y: 512)
+          let glowColors = [
+              CGColor(red: 0.20, green: 0.55, blue: 1.0, alpha: 0.35),
+              CGColor(red: 0.20, green: 0.83, blue: 0.60, alpha: 0.0)
+          ] as CFArray
+          if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
+              ctx.drawRadialGradient(glow, startCenter: center, startRadius: 40, endCenter: center, endRadius: 420, options: [])
+          }
+
+          // Outer storage ring arc
+          ctx.setLineWidth(54)
+          ctx.setLineCap(.round)
+          ctx.setStrokeColor(CGColor(red: 0.20, green: 0.55, blue: 0.98, alpha: 1.0))
+          ctx.addArc(center: center, radius: 295, startAngle: 0.35, endAngle: 4.55, clockwise: false)
+          ctx.strokePath()
+
+          ctx.setStrokeColor(CGColor(red: 0.20, green: 0.83, blue: 0.60, alpha: 1.0))
+          ctx.addArc(center: center, radius: 295, startAngle: 4.78, endAngle: 6.35, clockwise: false)
+          ctx.strokePath()
+
+          // Inner compress arrows (4 inward chevrons toward center square)
+          ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
+          let core = CGRect(x: 432, y: 432, width: 160, height: 160)
+          let corePath = CGPath(roundedRect: core, cornerWidth: 42, cornerHeight: 42, transform: nil)
+          ctx.addPath(corePath)
+          ctx.fillPath()
+
+          // Diagonal inward arrows
+          ctx.setLineWidth(44)
+          ctx.setLineCap(.round)
+          ctx.setLineJoin(.round)
+          ctx.setStrokeColor(CGColor(red: 0.20, green: 0.83, blue: 0.60, alpha: 1.0))
+          ctx.move(to: CGPoint(x: 340, y: 684))
+          ctx.addLine(to: CGPoint(x: 416, y: 608))
+          ctx.move(to: CGPoint(x: 684, y: 340))
+          ctx.addLine(to: CGPoint(x: 608, y: 416))
+          ctx.strokePath()
+
+          ctx.setStrokeColor(CGColor(red: 0.24, green: 0.62, blue: 1.0, alpha: 1.0))
+          ctx.move(to: CGPoint(x: 684, y: 684))
+          ctx.addLine(to: CGPoint(x: 608, y: 608))
+          ctx.move(to: CGPoint(x: 340, y: 340))
+          ctx.addLine(to: CGPoint(x: 416, y: 416))
+          ctx.strokePath()
+
+          guard let cgImage = ctx.makeImage() else { fatalError("makeImage failed") }
+          let url = URL(fileURLWithPath: "RuangKu/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+          guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+              fatalError("dest failed")
+          }
+          CGImageDestinationAddImage(dest, cgImage, nil)
+          if !CGImageDestinationFinalize(dest) { fatalError("finalize failed") }
+          EOF
+          swift /tmp/gen_icon.swift
+          cat << 'EOF' > RuangKu/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "AppIcon.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+          cat << 'EOF' > RuangKu/Assets.xcassets/Contents.json
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -45,7 +161,7 @@ jobs:
           zip -r RuangKu.ipa Payload
 
       - name: Upload RuangKu.ipa artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: RuangKu-IPA
           path: RuangKu.ipa
