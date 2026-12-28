@@ -64,6 +64,24 @@ enum CompressionEngine {
             )
         }
 
+        // Jika SEMUA opsi diset Keep original, tidak ada yang diubah → skip otomatis
+        if item.isVideo && settings.isAllVideoKeepOriginal {
+            return CompressionResult(
+                status: .skipped,
+                newAssetID: nil,
+                compressedBytes: nil,
+                reason: "Semua opsi Keep original (tidak ada yang diubah)"
+            )
+        }
+        if !item.isVideo && settings.isAllPhotoKeepOriginal {
+            return CompressionResult(
+                status: .skipped,
+                newAssetID: nil,
+                compressedBytes: nil,
+                reason: "Semua opsi Keep original (tidak ada yang diubah)"
+            )
+        }
+
         let bufferBytes = Int64(settings.safetyBufferGB * 1_000_000_000.0)
         let requiredBytes = item.fileSize + bufferBytes
         if deviceFreeBytes > 0 && deviceFreeBytes < requiredBytes {
@@ -84,6 +102,7 @@ enum CompressionEngine {
         do {
             if item.isVideo {
                 tempURL = try await compressVideo(
+                    item: item,
                     asset: originalAsset,
                     settings: settings,
                     cancelToken: cancelToken,
@@ -91,6 +110,7 @@ enum CompressionEngine {
                 )
             } else {
                 tempURL = try await compressPhoto(
+                    item: item,
                     asset: originalAsset,
                     settings: settings,
                     onProgress: onProgress
@@ -117,7 +137,6 @@ enum CompressionEngine {
             return CompressionResult(status: .failed, newAssetID: nil, compressedBytes: nil, reason: "File hasil kosong")
         }
 
-        // Pengaman ambang hemat minimal (default 10%)
         let saved = item.fileSize - compressedSize
         let savedPercent = item.fileSize > 0 ? (Double(saved) / Double(item.fileSize) * 100.0) : 0
         if saved <= 0 || savedPercent < Double(settings.minSavingsPercent) {
@@ -130,7 +149,6 @@ enum CompressionEngine {
             )
         }
 
-        // Simpan ke Apple Photos + salin metadata & album
         guard let newID = await saveToPhotos(
             fileURL: tempURL,
             isVideo: item.isVideo,
@@ -140,7 +158,6 @@ enum CompressionEngine {
             return CompressionResult(status: .failed, newAssetID: nil, compressedBytes: compressedSize, reason: "Gagal menyimpan ke Apple Photos")
         }
 
-        // Jika toggle auto-delete aktif, pindah file asli ke Recently Deleted SETELAH file baru terverifikasi tersimpan
         if settings.autoDeleteOriginal {
             let deleted = await deleteOriginal(originalAsset)
             if deleted {
@@ -163,9 +180,8 @@ enum CompressionEngine {
         }
     }
 
-    // MARK: - Photo Compression (ImageIO preserves EXIF / GPS / Orientation / Color Profile)
-
     private static func compressPhoto(
+        item: MediaItem,
         asset: PHAsset,
         settings: CompressionSettings,
         onProgress: @escaping @Sendable (Double) -> Void
@@ -194,9 +210,10 @@ enum CompressionEngine {
             throw NSError(domain: "RuangKu", code: -2, userInfo: [NSLocalizedDescriptionKey: "Format foto tidak didukung"])
         }
 
-        let targetType: UTType = settings.effectivePhotoCodec == .heic ? .heic : .jpeg
-        let ext = settings.effectivePhotoCodec == .heic ? "heic" : "jpg"
-        let quality = settings.effectivePhotoCodec == .heic
+        let resolvedCodec = settings.resolvedPhotoCodec(for: item)
+        let targetType: UTType = resolvedCodec == .heic ? .heic : .jpeg
+        let ext = resolvedCodec == .heic ? "heic" : "jpg"
+        let quality = resolvedCodec == .heic
             ? settings.effectivePhotoQuality.photoQuality
             : settings.effectivePhotoQuality.jpegQuality
 
@@ -221,9 +238,8 @@ enum CompressionEngine {
         return outURL
     }
 
-    // MARK: - Video Compression (AVAssetReader + AVAssetWriter)
-
     private static func compressVideo(
+        item: MediaItem,
         asset: PHAsset,
         settings: CompressionSettings,
         cancelToken: CompressionCancelToken,
@@ -260,7 +276,9 @@ enum CompressionEngine {
         let totalSeconds = max(0.1, CMTimeGetSeconds(durationTime))
         let formatDescs = try await videoTrack.load(.formatDescriptions)
 
-        // Deteksi apakah video HDR (HLG / PQ) agar warna tidak pudar
+        let resolvedCodec = settings.resolvedVideoCodec(for: item)
+        let codecType: AVVideoCodecType = resolvedCodec == .hevc ? .hevc : .h264
+
         var hdrColorProperties: [String: String]?
         if let firstDesc = formatDescs.first,
            let ext = CMFormatDescriptionGetExtensions(firstDesc) as? [String: Any] {
@@ -281,7 +299,6 @@ enum CompressionEngine {
             }
         }
 
-        // Hitung ukuran output genap (preserve aspect ratio, tidak pernah upscale)
         let origW = abs(naturalSize.width)
         let origH = abs(naturalSize.height)
         let longEdge = max(origW, origH)
@@ -295,17 +312,15 @@ enum CompressionEngine {
         let evenW = max(16, (Int(targetW.rounded()) / 2) * 2)
         let evenH = max(16, (Int(targetH.rounded()) / 2) * 2)
 
-        // Hitung target FPS
         let targetFPSInt: Int? = {
             guard let desired = settings.effectiveVideoFrameRate.numericValue else { return nil }
             return Float(desired) < sourceFPS - 1 ? desired : nil
         }()
         let effectiveFPS = Double(targetFPSInt ?? Int(sourceFPS.rounded()))
 
-        // Hitung bitrate cerdas (visual tetap tajam, tidak membengkak melebihi file asli)
         var bpp = settings.effectiveVideoQuality.hevcBitsPerPixel
         if effectiveFPS <= 32 { bpp *= 1.15 }
-        if settings.effectiveVideoCodec == .h264 { bpp *= 1.55 }
+        if resolvedCodec == .h264 { bpp *= 1.55 }
         var targetBitrate = Double(evenW * evenH) * effectiveFPS * bpp
         if sourceBitrate > 0 {
             targetBitrate = min(targetBitrate, sourceBitrate * 0.85)
@@ -318,9 +333,8 @@ enum CompressionEngine {
         let reader = try AVAssetReader(asset: avAsset)
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
 
-        // Video reader output
         let videoReaderSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: hdrColorProperties != nil && settings.effectiveVideoCodec == .hevc
+            kCVPixelBufferPixelFormatTypeKey as String: hdrColorProperties != nil && codecType == .hevc
                 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                 : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         ]
@@ -331,8 +345,6 @@ enum CompressionEngine {
         }
         reader.add(videoReaderOutput)
 
-        // Video writer input
-        let codecType: AVVideoCodecType = settings.effectiveVideoCodec == .hevc ? .hevc : .h264
         var compressionProps: [String: Any] = [
             AVVideoAverageBitRateKey: finalBitrate,
             AVVideoExpectedSourceFrameRateKey: effectiveFPS,
@@ -359,7 +371,6 @@ enum CompressionEngine {
         }
         writer.add(videoWriterInput)
 
-        // Audio (opsional — jika video punya track audio)
         let audioTracks = try await avAsset.loadTracks(withMediaType: .audio)
         var audioReaderOutput: AVAssetReaderTrackOutput?
         var audioWriterInput: AVAssetWriterInput?
@@ -418,7 +429,6 @@ enum CompressionEngine {
             let resumeGuard = EngineResumeGuard()
             let group = DispatchGroup()
 
-            // Video queue
             group.enter()
             let videoQueue = DispatchQueue(label: "com.ruangku.compress.video", qos: .userInitiated)
             var lastVideoPTS: Double = -10.0
@@ -456,7 +466,6 @@ enum CompressionEngine {
                 }
             }
 
-            // Audio queue (if present)
             if let aOut = audioReaderOutput, let aIn = audioWriterInput {
                 group.enter()
                 let audioQueue = DispatchQueue(label: "com.ruangku.compress.audio", qos: .userInitiated)
@@ -518,8 +527,6 @@ enum CompressionEngine {
 
         return outURL
     }
-
-    // MARK: - Save & Preserve Metadata + Albums
 
     private static func saveToPhotos(
         fileURL: URL,
