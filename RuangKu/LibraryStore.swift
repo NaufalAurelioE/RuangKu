@@ -796,4 +796,28 @@ final class LibraryStore: ObservableObject {
             return (false, 0, error.localizedDescription)
         }
     }
+
+    func markAssetsDeletedExternally(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let deletedIDSet = Set(ids)
+        items.removeAll { deletedIDSet.contains($0.id) }
+
+        var historyChanged = false
+        for idx in history.indices where history[idx].status == .pendingReview {
+            if deletedIDSet.contains(history[idx].originalID) {
+                history[idx].status = .completed
+                history[idx].reason = "File asli dipindah setelah upload Drive"
+                historyChanged = true
+            } else if let nid = history[idx].newID, deletedIDSet.contains(nid) {
+                history[idx].status = .skipped
+                history[idx].reason = "File kompres dihapus setelah upload"
+                historyChanged = true
+            }
+        }
+        if historyChanged {
+            saveHistory()
+        }
+        saveCache()
+        updateDeviceStorage()
+    }
 }
