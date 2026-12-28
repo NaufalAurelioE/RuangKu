@@ -195,7 +195,7 @@ final class LibraryStore: ObservableObject {
         saveHistory()
     }
 
-    // MARK: - Background Time Helper (pindah app sebentar)
+    // MARK: - Background Time Helper
 
     private func beginBackgroundGuard() {
         guard backgroundTaskID == .invalid else { return }
@@ -291,6 +291,22 @@ final class LibraryStore: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         beginBackgroundGuard()
         runCompressionLoop()
+    }
+
+    /// Membatalkan item dari antrean jika masih menunggu giliran (atau satu-satunya item yang sedang berjalan).
+    @discardableResult
+    func removeFromQueue(id: String) -> Bool {
+        guard isCompressing else { return false }
+        if let idx = queueItems.firstIndex(where: { $0.id == id }) {
+            if idx > currentQueueIndex {
+                queueItems.remove(at: idx)
+                return true
+            } else if idx == currentQueueIndex && queueItems.count == 1 {
+                cancelQueue()
+                return true
+            }
+        }
+        return false
     }
 
     func togglePauseQueue() {
