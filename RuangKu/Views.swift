@@ -4,9 +4,13 @@ import UIKit
 
 struct RootView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
+
     @State private var selectedTab: AppTab = .report
     @State private var scrollFilter: MediaFilterState = MediaFilterState()
     @State private var showQueueSheet: Bool = false
+    @State private var showDriveQueueSheet: Bool = false
 
     var body: some View {
         ZStack {
@@ -24,6 +28,10 @@ struct RootView: View {
         .sheet(isPresented: $showQueueSheet) {
             CompressionQueueSheet()
                 .environmentObject(library)
+        }
+        .sheet(isPresented: $showDriveQueueSheet) {
+            DriveUploadQueueSheet()
+                .environmentObject(driveQueue)
         }
     }
 
@@ -46,6 +54,16 @@ struct RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
+                if driveQueue.isUploading {
+                    Button {
+                        showDriveQueueSheet = true
+                    } label: {
+                        DriveUploadBannerView()
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                }
+
                 if library.isCompressing {
                     Button {
                         showQueueSheet = true
@@ -84,6 +102,176 @@ struct RootView: View {
         }
     }
 }
+
+// MARK: - Drive Upload Progress Banner & Sheet
+
+struct DriveUploadBannerView: View {
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if driveQueue.isPaused {
+                    Image(systemName: "pause.circle.fill")
+                        .foregroundColor(Theme.screenshotColor)
+                } else {
+                    ProgressView()
+                        .tint(Theme.accent)
+                        .scaleEffect(0.8)
+                }
+                Text(driveQueue.isPaused ? "Upload Dijeda" : "Upload ke Drive...")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.white)
+                Text(driveQueue.currentFilename)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(min(driveQueue.currentIndex + 1, driveQueue.queueTargets.count)) / \(driveQueue.queueTargets.count)")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(Theme.accent)
+            }
+            ProgressView(value: min(max(driveQueue.currentFileProgress, 0), 1))
+                .tint(Theme.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.accent.opacity(0.45), lineWidth: 1)
+        )
+    }
+}
+
+struct DriveUploadQueueSheet: View {
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 16) {
+                HStack {
+                    Text("Antrean Google Drive")
+                        .font(.title3.weight(.bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.cardElevated, in: Circle())
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Image(systemName: "folder.fill")
+                            .foregroundColor(Theme.accent)
+                        Text("Tujuan: \(driveQueue.currentFolderName)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(Theme.accent)
+                        Spacer()
+                    }
+
+                    Text(driveQueue.currentFilename.isEmpty ? "Menyiapkan..." : driveQueue.currentFilename)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+
+                    ProgressView(value: min(max(driveQueue.currentFileProgress, 0), 1))
+                        .tint(Theme.accent)
+
+                    HStack {
+                        Text("\(SizeFormat.string(driveQueue.currentBytesSent)) / \(SizeFormat.string(driveQueue.currentTotalBytes))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(Theme.savings)
+                        Spacer()
+                        Text("Item \(min(driveQueue.currentIndex + 1, max(1, driveQueue.queueTargets.count))) dari \(driveQueue.queueTargets.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                }
+                .padding(16)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+
+                HStack(spacing: 10) {
+                    driveStatBox(title: "Berhasil", value: "\(driveQueue.completedCount)", color: Theme.savings)
+                    driveStatBox(title: "Gagal", value: "\(driveQueue.failedCount)", color: Theme.danger)
+                }
+
+                HStack {
+                    Text("Total Terkirim Sesi Ini")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                    Spacer()
+                    Text(SizeFormat.string(driveQueue.uploadedTotalBytes))
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(Theme.savings)
+                }
+                .padding(14)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Text("Layar dijaga tetap menyala agar upload file besar tidak terputus oleh iOS.")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+
+                Spacer()
+
+                HStack(spacing: 10) {
+                    Button {
+                        driveQueue.togglePause()
+                    } label: {
+                        HStack {
+                            Image(systemName: driveQueue.isPaused ? "play.fill" : "pause.fill")
+                            Text(driveQueue.isPaused ? "Lanjut" : "Pause")
+                        }
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.accent, in: Capsule())
+                    }
+
+                    Button {
+                        driveQueue.cancelAll()
+                        dismiss()
+                    } label: {
+                        Text("Batal")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.danger, in: Capsule())
+                    }
+                }
+            }
+            .padding(18)
+        }
+    }
+
+    private func driveStatBox(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.title2.weight(.bold))
+                .foregroundColor(color)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.7))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+// MARK: - Compression Progress Banner & Sheet
 
 struct CompressionBannerView: View {
     @EnvironmentObject private var library: LibraryStore
@@ -266,7 +454,7 @@ struct PermissionView: View {
                     .font(.system(size: 32, weight: .bold))
                     .foregroundColor(.white)
 
-                Text("Kelola penyimpanan foto & video langsung di iPhone kamu. 100% lokal, tanpa upload, tanpa iklan.")
+                Text("Kelola penyimpanan foto & video langsung di iPhone kamu. 100% lokal, tanpa iklan.")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.72))
                     .multilineTextAlignment(.center)
@@ -275,8 +463,8 @@ struct PermissionView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 featureRow(icon: "magnifyingglass", text: "Scan & urutkan dari ukuran terbesar")
-                featureRow(icon: "lock.shield.fill", text: "Semua proses terjadi lokal di HP")
-                featureRow(icon: "checkmark.seal.fill", text: "Metadata foto & video tetap aman")
+                featureRow(icon: "lock.shield.fill", text: "Kompresi terjadi lokal di HP")
+                featureRow(icon: "icloud.and.arrow.up.fill", text: "Backup rapi ke folder Google Drive")
             }
             .padding(18)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -416,6 +604,7 @@ private enum CustomMediaTab: String, CaseIterable, Identifiable {
 
 struct ReportView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
     let onJumpToFilter: (MediaFilterState) -> Void
 
     @State private var customTab: CustomMediaTab = .videos
@@ -591,7 +780,7 @@ struct ReportView: View {
                 }
 
                 if let date = library.lastScanDate {
-                    Text("RuangKu V1.1 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
+                    Text("RuangKu V1.2 · Scan lokal terakhir: \(DateFormatHelper.string(date))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.top, 4)
@@ -604,6 +793,7 @@ struct ReportView: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheetView()
                 .environmentObject(library)
+                .environmentObject(drive)
         }
     }
 
@@ -682,7 +872,7 @@ struct ReportView: View {
                     Image(systemName: "livephoto")
                         .font(.title3)
                         .foregroundColor(Theme.liveColor)
-                    Text("Kompresi Live Photo disiapkan di V2 agar animasi geraknya tetap utuh. Saat ini Live Photo otomatis dilewati saat kompresi.")
+                    Text("Kompresi Live Photo disiapkan di V2 agar animasi geraknya tetap utuh. Untuk upload ke Google Drive, Live Photo sudah didukung 100% original (foto + klip 3 detiknya).")
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.75))
                 }
@@ -850,8 +1040,12 @@ struct StorageArcGauge: View {
     }
 }
 
+// MARK: - Scroll List View (Multi-Select Compress, Delete, & Drive Upload)
+
 struct ScrollListView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
     @Binding var filter: MediaFilterState
 
     @State private var sortOrder: SortOrder = .largest
@@ -864,6 +1058,9 @@ struct ScrollListView: View {
     @State private var isDeleting: Bool = false
     @State private var deleteError: String?
     @State private var showUndoSheet: Bool = false
+
+    @State private var showDrivePicker: Bool = false
+    @State private var duplicateConfirmData: (folder: DriveFolder, items: [MediaItem], dupCount: Int)?
 
     private var computedResult: (visible: [MediaItem], hiddenCount: Int) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1079,54 +1276,68 @@ struct ScrollListView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, isSelecting && !selectedIDs.isEmpty ? 92 : 18)
+                        .padding(.bottom, isSelecting && !selectedIDs.isEmpty ? 94 : 18)
                     }
                 }
             }
 
             if isSelecting && !selectedIDs.isEmpty {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(chosen.count) dipilih")
-                            .font(.subheadline.weight(.bold))
+                            .font(.caption.weight(.bold))
                             .foregroundColor(.white)
                         Text(SizeFormat.string(chosenBytes))
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundColor(.white.opacity(0.75))
                     }
                     Spacer()
+
+                    Button {
+                        showDrivePicker = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "icloud.and.arrow.up.fill")
+                            Text("Drive")
+                        }
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 10)
+                        .background(Theme.savings.opacity(0.85), in: Capsule())
+                    }
 
                     Button {
                         library.enqueueCompression(chosen)
                         selectedIDs.removeAll()
                         isSelecting = false
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: "arrow.down.right.and.arrow.up.left")
                             Text("Kompres")
                         }
-                        .font(.caption.weight(.bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 10)
                         .background(Theme.accent, in: Capsule())
                     }
 
                     Button {
                         showDeleteConfirm = true
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             if isDeleting {
-                                ProgressView().tint(.white).scaleEffect(0.8)
+                                ProgressView().tint(.white).scaleEffect(0.75)
                             } else {
                                 Image(systemName: "trash.fill")
                             }
                             Text("Hapus")
                         }
-                        .font(.caption.weight(.bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 10)
                         .background(Theme.danger, in: Capsule())
                     }
                     .disabled(isDeleting)
@@ -1146,12 +1357,61 @@ struct ScrollListView: View {
             FiltersSheetView(filter: $filter)
                 .environmentObject(library)
         }
+        .sheet(isPresented: $showDrivePicker) {
+            DriveFolderPickerView(
+                itemCount: chosen.count,
+                totalBytes: chosenBytes,
+                isCompressedCopy: false
+            ) { folder in
+                let dupCount = chosen.filter {
+                    drive.alreadyUploaded(localAssetID: $0.id, folderID: folder.id)
+                }.count
+                if dupCount > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        duplicateConfirmData = (folder, chosen, dupCount)
+                    }
+                } else {
+                    enqueueDriveBatch(items: chosen, to: folder)
+                }
+            }
+            .environmentObject(drive)
+        }
         .fullScreenCover(item: $previewItem) { item in
             MediaDetailView(item: item)
                 .environmentObject(library)
+                .environmentObject(drive)
+                .environmentObject(driveQueue)
         }
         .sheet(isPresented: $showUndoSheet) {
             UndoBatchSheet(items: library.recentlyDeletedBatch)
+        }
+        .alert(
+            "Ada File yang Sudah Di-upload",
+            isPresented: Binding(
+                get: { duplicateConfirmData != nil },
+                set: { if !$0 { duplicateConfirmData = nil } }
+            )
+        ) {
+            Button("Batal", role: .cancel) { duplicateConfirmData = nil }
+            Button("Lewati yang Sudah Ada") {
+                if let data = duplicateConfirmData {
+                    duplicateConfirmData = nil
+                    let fresh = data.items.filter { !drive.alreadyUploaded(localAssetID: $0.id, folderID: data.folder.id) }
+                    if !fresh.isEmpty {
+                        enqueueDriveBatch(items: fresh, to: data.folder)
+                    }
+                }
+            }
+            Button("Tetap Upload Semua") {
+                if let data = duplicateConfirmData {
+                    duplicateConfirmData = nil
+                    enqueueDriveBatch(items: data.items, to: data.folder)
+                }
+            }
+        } message: {
+            if let data = duplicateConfirmData {
+                Text("\(data.dupCount) dari \(data.items.count) file sudah pernah di-upload ke folder \"\(data.folder.name)\".")
+            }
         }
         .alert("Hapus \(chosen.count) item?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
@@ -1185,12 +1445,47 @@ struct ScrollListView: View {
         isSelecting = true
         selectedIDs = Set(displayed.prefix(count).map { $0.id })
     }
+
+    private func enqueueDriveBatch(items: [MediaItem], to folder: DriveFolder) {
+        let targets = items.map {
+            DriveUploadTarget(
+                localAssetID: $0.id,
+                filename: $0.filename,
+                expectedSizeBytes: $0.fileSize,
+                isVideo: $0.isVideo,
+                isLivePhoto: $0.isLivePhoto,
+                isCompressedCopy: false
+            )
+        }
+        driveQueue.enqueue(
+            targets: targets,
+            folder: folder,
+            driveService: drive
+        ) { deletedIDs in
+            library.markAssetsDeletedExternally(deletedIDs)
+        }
+        selectedIDs.removeAll()
+        isSelecting = false
+    }
+}
+
+// MARK: - History View (Kompresi + Upload Hasil Kompresi + Riwayat Google Drive)
+
+private enum HistoryMode: String, CaseIterable, Identifiable {
+    case compression = "Kompresi"
+    case drive = "Google Drive"
+    var id: String { rawValue }
 }
 
 struct HistoryView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
+
+    @State private var mode: HistoryMode = .compression
     @State private var filter: HistoryFilter = .all
     @State private var compareRecord: CompressionRecord?
+    @State private var uploadCompressedTarget: DriveUploadTarget?
 
     private var filteredHistory: [CompressionRecord] {
         switch filter {
@@ -1205,9 +1500,13 @@ struct HistoryView: View {
         }
     }
 
-    var body: some View {
-        let displayed = filteredHistory
+    private var totalUploadedBytes: Int64 {
+        drive.uploadHistory
+            .filter { $0.status == .uploaded }
+            .reduce(0) { $0 + $1.sizeBytes }
+    }
 
+    var body: some View {
         VStack(spacing: 12) {
             HStack {
                 Text("History")
@@ -1226,6 +1525,46 @@ struct HistoryView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
+            Picker("Mode Riwayat", selection: $mode) {
+                ForEach(HistoryMode.allCases) { m in
+                    Text(m.rawValue).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+
+            if mode == .compression {
+                compressionHistoryContent
+            } else {
+                driveHistoryContent
+            }
+        }
+        .fullScreenCover(item: $compareRecord) { rec in
+            CompareReviewView(record: rec)
+                .environmentObject(library)
+        }
+        .sheet(item: $uploadCompressedTarget) { target in
+            DriveFolderPickerView(
+                itemCount: 1,
+                totalBytes: target.expectedSizeBytes,
+                isCompressedCopy: true
+            ) { folder in
+                driveQueue.enqueue(
+                    targets: [target],
+                    folder: folder,
+                    driveService: drive
+                ) { deletedIDs in
+                    library.markAssetsDeletedExternally(deletedIDs)
+                }
+            }
+            .environmentObject(drive)
+        }
+    }
+
+    private var compressionHistoryContent: some View {
+        let displayed = filteredHistory
+
+        return VStack(spacing: 12) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Total Hemat")
@@ -1269,48 +1608,79 @@ struct HistoryView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(displayed) { record in
                             let canCompare = record.status == .pendingReview && record.newID != nil
-                            Button {
-                                if canCompare {
-                                    compareRecord = record
+                            let canUploadCompressed = (record.status == .completed || record.status == .pendingReview) && record.newID != nil
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(record.filename)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    statusBadge(record.status)
                                 }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    HStack {
-                                        Text(record.filename)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        statusBadge(record.status)
-                                    }
-                                    if let comp = record.compressedBytes, record.status == .completed || record.status == .pendingReview {
-                                        Text("\(SizeFormat.string(record.originalBytes)) → \(SizeFormat.string(comp))  ·  Hemat \(SizeFormat.string(record.savedBytes)) (\(record.savedPercent)%)")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundColor(Theme.savings)
-                                    } else if let reason = record.reason {
-                                        Text(reason)
-                                            .font(.caption)
-                                            .foregroundColor(.white.opacity(0.68))
-                                    }
-                                    if canCompare {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "eye.fill").font(.caption2)
-                                            Text("Tap untuk bandingkan Asli vs Kompres")
+
+                                if let comp = record.compressedBytes, record.status == .completed || record.status == .pendingReview {
+                                    Text("\(SizeFormat.string(record.originalBytes)) → \(SizeFormat.string(comp))  ·  Hemat \(SizeFormat.string(record.savedBytes)) (\(record.savedPercent)%)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(Theme.savings)
+                                } else if let reason = record.reason {
+                                    Text(reason)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.68))
+                                }
+
+                                if canCompare || canUploadCompressed {
+                                    HStack(spacing: 8) {
+                                        if canCompare {
+                                            Button {
+                                                compareRecord = record
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "eye.fill")
+                                                    Text("Bandingkan")
+                                                }
                                                 .font(.caption2.weight(.bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(Theme.accent, in: Capsule())
+                                            }
                                         }
-                                        .foregroundColor(Theme.accent)
-                                        .padding(.top, 2)
+                                        if canUploadCompressed, let newID = record.newID {
+                                            Button {
+                                                uploadCompressedTarget = DriveUploadTarget(
+                                                    localAssetID: newID,
+                                                    filename: record.filename,
+                                                    expectedSizeBytes: record.compressedBytes ?? record.originalBytes,
+                                                    isVideo: record.isVideo,
+                                                    isLivePhoto: false,
+                                                    isCompressedCopy: true
+                                                )
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "icloud.and.arrow.up.fill")
+                                                    Text("Upload Hasil")
+                                                }
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(Theme.savings.opacity(0.85), in: Capsule())
+                                            }
+                                        }
+                                        Spacer()
                                     }
+                                    .padding(.top, 2)
                                 }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(canCompare ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
-                                )
                             }
-                            .buttonStyle(.plain)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(canCompare ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
+                            )
                         }
                     }
                     .padding(.horizontal, 16)
@@ -1318,10 +1688,130 @@ struct HistoryView: View {
                 }
             }
         }
-        .fullScreenCover(item: $compareRecord) { rec in
-            CompareReviewView(record: rec)
-                .environmentObject(library)
+    }
+
+    private var driveHistoryContent: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Total Terkirim")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.65))
+                    Text(SizeFormat.string(totalUploadedBytes))
+                        .font(.title2.weight(.bold))
+                        .foregroundColor(Theme.accent)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let free = drive.storageInfo?.freeBytes {
+                        Text("Sisa Kuota Drive")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                        Text(SizeFormat.string(free))
+                            .font(.headline)
+                            .foregroundColor(Theme.savings)
+                    } else {
+                        Text("Riwayat Upload")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                        Text("\(drive.uploadHistory.count) item")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+            .padding(16)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+            .padding(.horizontal, 16)
+
+            if drive.uploadHistory.isEmpty {
+                Spacer()
+                Text("Belum ada riwayat upload ke Google Drive.")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.6))
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(drive.uploadHistory) { rec in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(rec.filename)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    driveStatusBadge(rec.status)
+                                }
+
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.caption2)
+                                        .foregroundColor(Theme.accent)
+                                    Text(rec.folderName)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white.opacity(0.78))
+                                    Text("· \(SizeFormat.string(rec.sizeBytes))")
+                                        .font(.caption)
+                                        .foregroundColor(Theme.savings)
+                                    if rec.isCompressedCopy {
+                                        Text("Kompres")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(Theme.accent)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Theme.accent.opacity(0.2), in: Capsule())
+                                    }
+                                }
+
+                                if let msg = rec.message {
+                                    Text(msg)
+                                        .font(.caption2)
+                                        .foregroundColor(rec.status == .failed ? Theme.danger : .white.opacity(0.6))
+                                }
+
+                                if rec.status == .uploaded, let link = rec.webViewLink, let url = URL(string: link) {
+                                    Button {
+                                        UIApplication.shared.open(url)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "arrow.up.right.square")
+                                            Text("Buka di Google Drive")
+                                        }
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(Theme.accent)
+                                    }
+                                    .padding(.top, 2)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
+            }
         }
+    }
+
+    private func driveStatusBadge(_ status: DriveUploadStatus) -> some View {
+        let (label, color): (String, Color) = {
+            switch status {
+            case .uploaded: return ("Terkirim", Theme.savings)
+            case .failed: return ("Gagal", Theme.danger)
+            case .cancelled: return ("Batal", Theme.screenshotColor)
+            }
+        }()
+        return Text(label)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.2), in: Capsule())
     }
 
     private func statusBadge(_ status: CompressionRecordStatus) -> some View {
