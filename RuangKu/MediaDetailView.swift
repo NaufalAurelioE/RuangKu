@@ -23,6 +23,22 @@ struct MediaDetailView: View {
 
     private let timer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
+    private var targetCodecLabel: String {
+        item.isVideo
+            ? library.settings.resolvedVideoCodec(for: item).title
+            : library.settings.resolvedPhotoCodec(for: item).title
+    }
+
+    private var isAllKeepOriginal: Bool {
+        item.isVideo
+            ? library.settings.isAllVideoKeepOriginal
+            : library.settings.isAllPhotoKeepOriginal
+    }
+
+    private var compressDisabled: Bool {
+        item.isLivePhoto || isAllKeepOriginal
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -176,15 +192,21 @@ struct MediaDetailView: View {
                         }
                     }
 
-                    if let est = item.estimatedSavingsBytes(using: library.settings) {
-                        if est > 0 {
-                            Text("Estimasi hemat: ~\(SizeFormat.string(est)) (\(library.settings.effectiveVideoCodec.title) / \(library.settings.effectivePhotoCodec.title))")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(Theme.savings)
-                        } else if !item.isLivePhoto {
-                            Text("Perkiraan sudah optimal dengan preset saat ini.")
+                    if !item.isLivePhoto {
+                        if isAllKeepOriginal {
+                            Text("Semua opsi diset Keep original — tidak ada yang diubah.")
                                 .font(.caption)
-                                .foregroundColor(.white.opacity(0.55))
+                                .foregroundColor(Theme.screenshotColor)
+                        } else if let est = item.estimatedSavingsBytes(using: library.settings) {
+                            if est > 0 {
+                                Text("Estimasi hemat: ~\(SizeFormat.string(est)) (ke \(targetCodecLabel))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(Theme.savings)
+                            } else {
+                                Text("Perkiraan sudah optimal dengan preset saat ini.")
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.55))
+                            }
                         }
                     }
 
@@ -229,18 +251,18 @@ struct MediaDetailView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                Text(item.isLivePhoto ? "Skip (V2)" : "Kompres")
+                                Text(item.isLivePhoto ? "Skip (V2)" : (isAllKeepOriginal ? "Keep original" : "Kompres"))
                             }
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
                             .background(
-                                item.isLivePhoto ? Theme.cardElevated : Theme.accent,
+                                compressDisabled ? Theme.cardElevated : Theme.accent,
                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                             )
                         }
-                        .disabled(item.isLivePhoto)
+                        .disabled(compressDisabled)
                     }
                 }
                 .padding(16)
