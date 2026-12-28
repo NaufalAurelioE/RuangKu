@@ -62,6 +62,10 @@ final class LibraryStore: ObservableObject {
         history.reduce(0) { $0 + $1.savedBytes }
     }
 
+    var pendingReviewCount: Int {
+        history.filter { $0.status == .pendingReview }.count
+    }
+
     var isAuthorized: Bool {
         authStatus == .authorized || authStatus == .limited
     }
@@ -83,6 +87,7 @@ final class LibraryStore: ObservableObject {
     private var enrichTask: Task<Void, Never>?
     private var compressionTask: Task<Void, Never>?
     private var currentCancelToken: CompressionCancelToken?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     init() {
         self.authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -190,6 +195,77 @@ final class LibraryStore: ObservableObject {
         saveHistory()
     }
 
+    // MARK: - Background Time Helper (pindah app sebentar)
+
+    private func beginBackgroundGuard() {
+        guard backgroundTaskID == .invalid else { return }
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RuangKuCompression") { [weak self] in
+            Task { @MainActor in
+                guard let self = self else { return }
+                if self.isCompressing && !self.isQueuePaused {
+                    self.isQueuePaused = true
+                }
+                self.endBackgroundGuard()
+            }
+        }
+    }
+
+    private func endBackgroundGuard() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+    }
+
+    // MARK: - Pending Review Actions (Cek Mata)
+
+    func approveCompressedRecord(_ record: CompressionRecord) async -> (success: Bool, errorMessage: String?) {
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [record.originalID], options: nil)
+        if let originalAsset = fetched.firstObject {
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets([originalAsset] as NSArray)
+                }
+            } catch {
+                return (false, error.localizedDescription)
+            }
+        }
+
+        items.removeAll { $0.id == record.originalID }
+        if let idx = history.firstIndex(where: { $0.id == record.id }) {
+            history[idx].status = .completed
+            history[idx].reason = "Disetujui (asli dipindah ke Recently Deleted)"
+        }
+        saveCache()
+        saveHistory()
+        updateDeviceStorage()
+        return (true, nil)
+    }
+
+    func rejectCompressedRecord(_ record: CompressionRecord) async -> (success: Bool, errorMessage: String?) {
+        if let newID = record.newID {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [newID], options: nil)
+            if let compressedAsset = fetched.firstObject {
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetChangeRequest.deleteAssets([compressedAsset] as NSArray)
+                    }
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+            }
+            items.removeAll { $0.id == newID }
+        }
+
+        if let idx = history.firstIndex(where: { $0.id == record.id }) {
+            history[idx].status = .skipped
+            history[idx].reason = "Dibatalkan user (file asli tetap disimpan)"
+        }
+        saveCache()
+        saveHistory()
+        updateDeviceStorage()
+        return (true, nil)
+    }
+
     // MARK: - Compression Queue
 
     func enqueueCompression(_ targets: [MediaItem]) {
@@ -213,6 +289,7 @@ final class LibraryStore: ObservableObject {
         isQueuePaused = false
         isCompressing = true
         UIApplication.shared.isIdleTimerDisabled = true
+        beginBackgroundGuard()
         runCompressionLoop()
     }
 
@@ -220,8 +297,10 @@ final class LibraryStore: ObservableObject {
         isQueuePaused.toggle()
         if isQueuePaused {
             UIApplication.shared.isIdleTimerDisabled = false
+            endBackgroundGuard()
         } else if isCompressing {
             UIApplication.shared.isIdleTimerDisabled = true
+            beginBackgroundGuard()
         }
     }
 
@@ -234,6 +313,7 @@ final class LibraryStore: ObservableObject {
         currentItemName = ""
         queueItems.removeAll()
         UIApplication.shared.isIdleTimerDisabled = false
+        endBackgroundGuard()
         updateDeviceStorage()
     }
 
@@ -319,14 +399,15 @@ final class LibraryStore: ObservableObject {
             isQueuePaused = false
             currentItemProgress = 0
             UIApplication.shared.isIdleTimerDisabled = false
+            endBackgroundGuard()
             updateDeviceStorage()
         }
     }
 
     private func makeUpdatedItem(from original: MediaItem, newID: String, newSize: Int64, settings: CompressionSettings) -> MediaItem {
         let newCodec: String = original.isVideo
-            ? settings.effectiveVideoCodec.title
-            : settings.effectivePhotoCodec.title
+            ? settings.resolvedVideoCodec(for: original).title
+            : settings.resolvedPhotoCodec(for: original).title
         return MediaItem(
             id: newID,
             filename: original.filename,
