@@ -3,8 +3,12 @@ import UIKit
 
 struct SettingsSheetView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
     @Environment(\.dismiss) private var dismiss
+
     @State private var showResetConfirm: Bool = false
+    @State private var showResetDriveConfirm: Bool = false
+    @State private var driveAuthError: String?
 
     var body: some View {
         ZStack {
@@ -32,7 +36,10 @@ struct SettingsSheetView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 14) {
-                        // File Asli Toggle
+                        // Google Drive Section
+                        googleDriveCard
+
+                        // File Asli Toggle (Kompresi)
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Setelah Kompresi Selesai")
                                 .font(.subheadline.weight(.bold))
@@ -178,7 +185,7 @@ struct SettingsSheetView: View {
                 }
             }
         }
-        .alert("Reset riwayat?", isPresented: $showResetConfirm) {
+        .alert("Reset riwayat kompresi?", isPresented: $showResetConfirm) {
             Button("Batal", role: .cancel) {}
             Button("Reset", role: .destructive) {
                 library.clearHistory()
@@ -186,5 +193,131 @@ struct SettingsSheetView: View {
         } message: {
             Text("Catatan penghematan di tab History akan dikosongkan. Foto & video di galeri tidak ikut terhapus.")
         }
+        .alert("Reset riwayat upload Drive?", isPresented: $showResetDriveConfirm) {
+            Button("Batal", role: .cancel) {}
+            Button("Reset", role: .destructive) {
+                drive.clearUploadHistory()
+            }
+        } message: {
+            Text("Daftar riwayat upload di RuangKu dikosongkan. File yang sudah ada di Google Drive kamu tidak terhapus.")
+        }
+    }
+
+    private var googleDriveCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "icloud.and.arrow.up.fill")
+                    .foregroundColor(Theme.accent)
+                Text("Google Drive")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.white)
+                Spacer()
+                if drive.isSignedIn {
+                    Text("Terhubung")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(Theme.savings)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Theme.savings.opacity(0.18), in: Capsule())
+                }
+            }
+
+            if drive.isSignedIn {
+                if let info = drive.storageInfo {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(info.email)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        if let free = info.freeBytes, let limit = info.limitBytes {
+                            Text("Sisa kuota Drive: \(SizeFormat.string(free)) dari \(SizeFormat.string(limit))")
+                                .font(.caption)
+                                .foregroundColor(Theme.savings)
+                        } else {
+                            Text("Terpakai: \(SizeFormat.string(info.usageBytes))")
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.65))
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                Toggle(isOn: $drive.settings.deleteAfterUpload) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Pindah asli ke Recently Deleted setelah upload")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.white)
+                        Text("Hanya memindahkan file asli di iPhone setelah Google Drive mengonfirmasi ukuran file sama persis byte-per-byte.")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                    }
+                }
+                .tint(Theme.screenshotColor)
+
+                HStack(spacing: 8) {
+                    Button {
+                        showResetDriveConfirm = true
+                    } label: {
+                        Text("Reset Riwayat")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    Button {
+                        drive.signOut()
+                    } label: {
+                        Text("Keluar Akun")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(Theme.danger)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Theme.danger.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            } else {
+                Text("Login ke akun Google untuk membuat folder rapi dan mencadangkan foto/video 100% original (izin aman drive.file).")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.68))
+
+                if let err = driveAuthError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(Theme.danger)
+                }
+
+                Button {
+                    Task {
+                        driveAuthError = nil
+                        do {
+                            try await drive.signIn()
+                        } catch {
+                            driveAuthError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if drive.isAuthenticating {
+                            ProgressView().tint(.white).scaleEffect(0.8)
+                        } else {
+                            Image(systemName: "person.badge.key.fill")
+                        }
+                        Text(drive.isAuthenticating ? "Menghubungkan..." : "Hubungkan Google Drive")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(drive.isAuthenticating)
+            }
+        }
+        .padding(16)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.accent.opacity(0.3), lineWidth: 1))
     }
 }
