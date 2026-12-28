@@ -6,6 +6,8 @@ import UIKit
 
 struct MediaDetailView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
+    @EnvironmentObject private var driveQueue: DriveUploadQueueManager
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
 
@@ -20,6 +22,9 @@ struct MediaDetailView: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var isDeleting: Bool = false
     @State private var errorMessage: String?
+
+    @State private var showDrivePicker: Bool = false
+    @State private var duplicateFolderCandidate: DriveFolder?
 
     private let timer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
@@ -43,7 +48,6 @@ struct MediaDetailView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Zoomable Media Layer (Photo & Video)
             Group {
                 if item.isVideo {
                     if let player = player {
@@ -70,7 +74,6 @@ struct MediaDetailView: View {
                 }
             }
 
-            // Overlay Top + Bottom Controls
             VStack(spacing: 0) {
                 HStack {
                     Button {
@@ -109,7 +112,6 @@ struct MediaDetailView: View {
 
                 Spacer()
 
-                // Bottom Video Controls + Info Card
                 VStack(alignment: .leading, spacing: 10) {
                     if item.isVideo, let player = player {
                         HStack(spacing: 10) {
@@ -224,11 +226,11 @@ struct MediaDetailView: View {
                             .foregroundColor(Theme.danger)
                     }
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Button {
                             showDeleteConfirm = true
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 if isDeleting {
                                     ProgressView().tint(.white).scaleEffect(0.8)
                                 } else {
@@ -236,7 +238,7 @@ struct MediaDetailView: View {
                                 }
                                 Text("Hapus")
                             }
-                            .font(.subheadline.weight(.bold))
+                            .font(.caption.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
@@ -249,11 +251,11 @@ struct MediaDetailView: View {
                             library.enqueueCompression([item])
                             dismiss()
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                Text(item.isLivePhoto ? "Skip (V2)" : (isAllKeepOriginal ? "Keep original" : "Kompres"))
+                                Text(item.isLivePhoto ? "Skip V2" : (isAllKeepOriginal ? "Orig" : "Kompres"))
                             }
-                            .font(.subheadline.weight(.bold))
+                            .font(.caption.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
@@ -263,6 +265,21 @@ struct MediaDetailView: View {
                             )
                         }
                         .disabled(compressDisabled)
+
+                        Button {
+                            player?.pause()
+                            showDrivePicker = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "icloud.and.arrow.up.fill")
+                                Text("Drive")
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Theme.savings.opacity(0.85), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
                     }
                 }
                 .padding(16)
@@ -290,6 +307,45 @@ struct MediaDetailView: View {
             }
             isPlaying = player.timeControlStatus == .playing
         }
+        .sheet(isPresented: $showDrivePicker) {
+            DriveFolderPickerView(
+                itemCount: 1,
+                totalBytes: item.fileSize,
+                isCompressedCopy: false
+            ) { folder in
+                if drive.alreadyUploaded(localAssetID: item.id, folderID: folder.id) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        duplicateFolderCandidate = folder
+                    }
+                } else {
+                    startDriveUpload(to: folder)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        dismiss()
+                    }
+                }
+            }
+            .environmentObject(drive)
+        }
+        .alert(
+            "Sudah Pernah Di-upload",
+            isPresented: Binding(
+                get: { duplicateFolderCandidate != nil },
+                set: { if !$0 { duplicateFolderCandidate = nil } }
+            )
+        ) {
+            Button("Batal", role: .cancel) {
+                duplicateFolderCandidate = nil
+            }
+            Button("Tetap Upload") {
+                if let folder = duplicateFolderCandidate {
+                    duplicateFolderCandidate = nil
+                    startDriveUpload(to: folder)
+                    dismiss()
+                }
+            }
+        } message: {
+            Text("\(item.filename) sudah pernah di-upload ke folder \"\(duplicateFolderCandidate?.name ?? "")\". Tetap upload salinan baru?")
+        }
         .alert("Hapus item ini?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
             Button("Hapus ke Recently Deleted", role: .destructive) {
@@ -307,6 +363,24 @@ struct MediaDetailView: View {
             }
         } message: {
             Text("\(item.filename) (\(SizeFormat.string(item.fileSize))) akan dipindahkan ke Recently Deleted di Apple Photos (aman selama 30 hari).")
+        }
+    }
+
+    private func startDriveUpload(to folder: DriveFolder) {
+        let target = DriveUploadTarget(
+            localAssetID: item.id,
+            filename: item.filename,
+            expectedSizeBytes: item.fileSize,
+            isVideo: item.isVideo,
+            isLivePhoto: item.isLivePhoto,
+            isCompressedCopy: false
+        )
+        driveQueue.enqueue(
+            targets: [target],
+            folder: folder,
+            driveService: drive
+        ) { deletedIDs in
+            library.markAssetsDeletedExternally(deletedIDs)
         }
     }
 
