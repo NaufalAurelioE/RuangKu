@@ -64,7 +64,6 @@ enum CompressionEngine {
             )
         }
 
-        // Jika SEMUA opsi diset Keep original, tidak ada yang diubah → skip otomatis
         if item.isVideo && settings.isAllVideoKeepOriginal {
             return CompressionResult(
                 status: .skipped,
@@ -437,7 +436,7 @@ enum CompressionEngine {
 
             videoWriterInput.requestMediaDataWhenReady(on: videoQueue) {
                 while videoWriterInput.isReadyForMoreMediaData && !videoFinished {
-                    if cancelToken.isCancelled {
+                    if cancelToken.isCancelled || writer.status == .failed || reader.status == .failed {
                         videoFinished = true
                         videoWriterInput.markAsFinished()
                         group.leave()
@@ -450,7 +449,12 @@ enum CompressionEngine {
                                 return
                             }
                             lastVideoPTS = pts
-                            videoWriterInput.append(sample)
+                            if !videoWriterInput.append(sample) {
+                                videoFinished = true
+                                videoWriterInput.markAsFinished()
+                                group.leave()
+                                return
+                            }
 
                             let progress = min(max(pts / totalSeconds, 0), 0.99)
                             if progress - lastReportedProgress >= 0.02 {
@@ -473,7 +477,7 @@ enum CompressionEngine {
 
                 aIn.requestMediaDataWhenReady(on: audioQueue) {
                     while aIn.isReadyForMoreMediaData && !audioFinished {
-                        if cancelToken.isCancelled {
+                        if cancelToken.isCancelled || writer.status == .failed || reader.status == .failed {
                             audioFinished = true
                             aIn.markAsFinished()
                             group.leave()
@@ -481,7 +485,12 @@ enum CompressionEngine {
                         }
                         autoreleasepool {
                             if let sample = aOut.copyNextSampleBuffer() {
-                                aIn.append(sample)
+                                if !aIn.append(sample) {
+                                    audioFinished = true
+                                    aIn.markAsFinished()
+                                    group.leave()
+                                    return
+                                }
                             } else {
                                 audioFinished = true
                                 aIn.markAsFinished()
@@ -508,6 +517,24 @@ enum CompressionEngine {
                     try? FileManager.default.removeItem(at: outURL)
                     if resumeGuard.tryClaim() {
                         continuation.resume(throwing: reader.error ?? NSError(domain: "RuangKu", code: -16, userInfo: [NSLocalizedDescriptionKey: "Gagal membaca video"]))
+                    }
+                    return
+                }
+
+                if writer.status == .failed {
+                    reader.cancelReading()
+                    try? FileManager.default.removeItem(at: outURL)
+                    if resumeGuard.tryClaim() {
+                        continuation.resume(throwing: writer.error ?? NSError(domain: "RuangKu", code: -18, userInfo: [NSLocalizedDescriptionKey: "Encoder video gagal di tengah proses"]))
+                    }
+                    return
+                }
+
+                guard writer.status == .writing else {
+                    reader.cancelReading()
+                    try? FileManager.default.removeItem(at: outURL)
+                    if resumeGuard.tryClaim() {
+                        continuation.resume(throwing: NSError(domain: "RuangKu", code: -19, userInfo: [NSLocalizedDescriptionKey: "Status writer tidak valid"]))
                     }
                     return
                 }
