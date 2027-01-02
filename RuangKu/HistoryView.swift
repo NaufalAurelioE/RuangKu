@@ -32,6 +32,8 @@ struct HistoryView: View {
     @State private var showDriveDeleteConfirm: Bool = false
     @State private var isDeletingDriveLocals: Bool = false
     @State private var driveDeleteError: String?
+    @State private var isSyncingDrive: Bool = false
+    @State private var syncAlertMessage: String?
 
     private var filteredHistory: [CompressionRecord] {
         switch filter {
@@ -143,6 +145,14 @@ struct HistoryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(driveDeleteError ?? "")
+        }
+        .alert("Sinkronisasi Google Drive", isPresented: Binding(
+            get: { syncAlertMessage != nil },
+            set: { if !$0 { syncAlertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(syncAlertMessage ?? "")
         }
     }
 
@@ -327,10 +337,31 @@ struct HistoryView: View {
                     driveFolderChipsBar(chips: folderChips)
                 }
 
-                // Action Bar: Pilih Beberapa | Hapus Semua | Ulangi yang Gagal
-                if !deletableInfo.assetIDs.isEmpty || !failedRecords.isEmpty {
+                // Action Bar: Sinkron | Ulangi Gagal | Pilih Beberapa | Hapus Semua
+                if drive.isSignedIn || !deletableInfo.assetIDs.isEmpty || !failedRecords.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
+                            if drive.isSignedIn {
+                                Button {
+                                    performDriveSync()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if isSyncingDrive {
+                                            ProgressView().tint(.white).scaleEffect(0.75)
+                                        } else {
+                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                        }
+                                        Text(isSyncingDrive ? "Sinkron..." : "Sinkron Drive")
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 9)
+                                    .background(Theme.accent, in: Capsule())
+                                }
+                                .disabled(isSyncingDrive)
+                            }
+                            
                             if !failedRecords.isEmpty {
                                 Button {
                                     retryFailedUploads(from: failedRecords)
@@ -449,6 +480,24 @@ struct HistoryView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
             }
+        }
+    }
+
+    private func performDriveSync() {
+        guard !isSyncingDrive else { return }
+        isSyncingDrive = true
+        Task {
+            do {
+                let result = try await drive.syncUploadedRecordsWithDrive()
+                if result.removedCount == 0 {
+                    syncAlertMessage = "Semua \(result.checkedCount) file masih aman di Google Drive."
+                } else {
+                    syncAlertMessage = "\(result.removedCount) file tidak lagi ada di Google Drive (terhapus atau di Sampah). Statusnya kembali menjadi Belum di Drive."
+                }
+            } catch {
+                syncAlertMessage = "Gagal sinkronisasi: \(error.localizedDescription)"
+            }
+            isSyncingDrive = false
         }
     }
 
