@@ -64,6 +64,7 @@ private final class AuthAnchorProvider: NSObject, ASWebAuthenticationPresentatio
 
 @MainActor
 final class GoogleDriveService: ObservableObject {
+    static let shared = GoogleDriveService()
     @Published var isSignedIn: Bool = false
     @Published var isAuthenticating: Bool = false
     @Published var storageInfo: DriveStorageInfo?
@@ -72,6 +73,10 @@ final class GoogleDriveService: ObservableObject {
         didSet { saveSettings() }
     }
     @Published var uploadHistory: [DriveUploadRecord] = []
+    
+    var uploadedLocalAssetIDs: Set<String> {
+        Set(uploadHistory.filter { $0.status == .uploaded }.map { $0.localAssetID })
+    }
 
     private let tokenAccount = "oauth_tokens_v1"
     private let settingsKey = "ruangku_gdrive_settings_v1"
