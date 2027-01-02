@@ -30,11 +30,10 @@ struct SwipeReviewView: View {
 
     private var queue: [MediaItem] {
         let uploadedIDs = drive.uploadedLocalAssetIDs
-            let filtered = library.items.filter {
-                $0.matches(filter, uploadedIDs: uploadedIDs) &&
-                !skippedIDs.contains($0.id) &&
-                !library.isHiddenFromReviewLists($0.id)
-            }
+        let filtered = library.items.filter {
+            $0.matches(filter, uploadedIDs: uploadedIDs) &&
+            !skippedIDs.contains($0.id) &&
+            !library.isHiddenFromReviewLists($0.id)
         }
         switch sortOrder {
         case .largest:
