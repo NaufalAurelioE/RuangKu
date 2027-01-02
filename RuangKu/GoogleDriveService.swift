@@ -169,6 +169,12 @@ final class GoogleDriveService: ObservableObject {
         saveHistory()
     }
 
+    func removeUploadRecords(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        uploadHistory.removeAll { ids.contains($0.id) }
+        saveHistory()
+    }
+
     func markLocalDeleted(forAssetIDs ids: Set<String>) {
         guard !ids.isEmpty else { return }
         var changed = false
