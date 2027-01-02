@@ -175,6 +175,56 @@ final class GoogleDriveService: ObservableObject {
         saveHistory()
     }
 
+    func syncUploadedRecordsWithDrive() async throws -> (checkedCount: Int, removedCount: Int) {
+        guard isSignedIn else {
+            throw GoogleDriveError.notSignedIn
+        }
+        let token = try await validAccessToken()
+        var liveFileIDs = Set<String>()
+        var pageToken: String? = nil
+        let query = "mimeType != 'application/vnd.google-apps.folder' and trashed = false"
+
+        repeat {
+            var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "spaces", value: "drive"),
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "fields", value: "nextPageToken,files(id)"),
+                URLQueryItem(name: "pageSize", value: "1000")
+            ]
+            if let pt = pageToken, !pt.isEmpty {
+                items.append(URLQueryItem(name: "pageToken", value: pt))
+            }
+            comps.queryItems = items
+
+            let json = try await performJSONRequest(url: comps.url!, method: "GET", token: token)
+            let files = (json["files"] as? [[String: Any]]) ?? []
+            for file in files {
+                if let fid = file["id"] as? String {
+                    liveFileIDs.insert(fid)
+                }
+            }
+            pageToken = json["nextPageToken"] as? String
+        } while pageToken != nil && !(pageToken?.isEmpty ?? true)
+
+        _ = try? await fetchAccountAndQuota()
+
+        let uploadedRecords = uploadHistory.filter { $0.status == .uploaded && $0.driveFileID != nil }
+        let checkedCount = uploadedRecords.count
+        let missingRecordIDs = Set(
+            uploadedRecords.compactMap { rec -> UUID? in
+                guard let fid = rec.driveFileID else { return nil }
+                return liveFileIDs.contains(fid) ? nil : rec.id
+            }
+        )
+
+        if !missingRecordIDs.isEmpty {
+            uploadHistory.removeAll { missingRecordIDs.contains($0.id) }
+            saveHistory()
+        }
+        return (checkedCount, missingRecordIDs.count)
+    }
+
     func markLocalDeleted(forAssetIDs ids: Set<String>) {
         guard !ids.isEmpty else { return }
         var changed = false
