@@ -51,7 +51,7 @@ struct DriveUploadedFileResult: Sendable {
 }
 
 enum GoogleDriveUploader {
-    private static let chunkSize: Int = 8 * 1024 * 1024 // 8 MB (kelipatan 256 KB)
+    private static let chunkSize: Int = 8 * 1024 * 1024
     private static let maxRetriesPerChunk: Int = 3
 
     static func uploadFileResumable(
@@ -69,7 +69,6 @@ enum GoogleDriveUploader {
             throw GoogleDriveError.custom("File sementara kosong atau tidak ditemukan.")
         }
 
-        // 1. Inisiasi sesi resumable upload
         let initURL = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,webViewLink")!
         var initReq = URLRequest(url: initURL)
         initReq.httpMethod = "POST"
@@ -96,7 +95,6 @@ enum GoogleDriveUploader {
             throw GoogleDriveError.apiError(initHTTP.statusCode, msg)
         }
 
-        // 2. Streaming per chunk 8 MB dari disk
         let fileHandle = try FileHandle(forReadingFrom: fileURL)
         defer { try? fileHandle.close() }
 
@@ -159,7 +157,6 @@ enum GoogleDriveUploader {
                         let name = (json["name"] as? String) ?? fileName
                         let reportedSize = (json["size"] as? String).flatMap { Int64($0) } ?? totalBytes
                         let link = json["webViewLink"] as? String
-                        // Verifikasi ukuran byte-per-byte
                         if reportedSize != totalBytes {
                             throw GoogleDriveError.custom("Verifikasi ukuran gagal (\(reportedSize) != \(totalBytes) bytes).")
                         }
@@ -231,7 +228,6 @@ enum GoogleDriveUploader {
     }
 
     private static func parseNextOffset(from rangeHeader: String) -> Int64? {
-        // Format: "bytes=0-8388607"
         let cleaned = rangeHeader.replacingOccurrences(of: "bytes=", with: "")
         let parts = cleaned.split(separator: "-")
         guard parts.count == 2, let lastByte = Int64(parts[1]) else { return nil }
@@ -246,8 +242,6 @@ enum GoogleDriveUploader {
         }
         return String(data: data, encoding: .utf8) ?? "HTTP \(code)"
     }
-
-    // MARK: - Streaming Export from Apple Photos (100% Original, Low RAM)
 
     static func exportOriginalResources(for localAssetID: String, preferredName: String) async throws -> [(url: URL, filename: String, mimeType: String)] {
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localAssetID], options: nil)
@@ -458,7 +452,7 @@ final class DriveUploadQueueManager: ObservableObject {
     ) {
         uploadTask?.cancel()
         uploadTask = Task {
-            var deletedIDs: [String] = []
+            var pendingDeleteIDs: [String] = []
 
             while currentIndex < queueTargets.count {
                 if Task.isCancelled { break }
@@ -478,17 +472,14 @@ final class DriveUploadQueueManager: ObservableObject {
                 currentCancelToken = cancelToken
 
                 do {
-                    // Cek ruang temp lokal iPhone
                     let freeLocal = currentDeviceFreeBytes()
                     let bufferBytes = Int64(driveService.settings.safetyBufferGB * 1_000_000_000.0)
                     if freeLocal > 0 && freeLocal < target.expectedSizeBytes + bufferBytes {
                         throw GoogleDriveError.custom("Sisa ruang iPhone tidak cukup untuk salin sementara.")
                     }
 
-                    // Ambil token segar
                     let token = try await driveService.validAccessToken()
 
-                    // Export streaming ke disk sementara
                     let exportedFiles = try await GoogleDriveUploader.exportOriginalResources(
                         for: target.localAssetID,
                         preferredName: target.filename
@@ -531,16 +522,9 @@ final class DriveUploadQueueManager: ObservableObject {
                         lastResult = uploaded
                     }
 
-                    // Semua file bagian terverifikasi byte-per-byte
-                    var note: String? = target.isLivePhoto ? "Live Photo (foto + video)" : nil
+                    let note: String? = target.isLivePhoto ? "Live Photo (foto + video)" : nil
                     if driveService.settings.deleteAfterUpload && !target.isCompressedCopy {
-                        let ok = await deleteLocalAsset(localID: target.localAssetID)
-                        if ok {
-                            deletedIDs.append(target.localAssetID)
-                            note = (note != nil ? "\(note!) · " : "") + "Asli dipindah ke Recently Deleted"
-                        } else {
-                            note = (note != nil ? "\(note!) · " : "") + "File iPhone batal dihapus (aman)"
-                        }
+                        pendingDeleteIDs.append(target.localAssetID)
                     }
 
                     driveService.appendRecord(
@@ -558,7 +542,8 @@ final class DriveUploadQueueManager: ObservableObject {
                             isVideo: target.isVideo,
                             isLivePhoto: target.isLivePhoto,
                             status: .uploaded,
-                            message: note
+                            message: note,
+                            localDeleted: false
                         )
                     )
                     completedCount += 1
@@ -609,8 +594,13 @@ final class DriveUploadQueueManager: ObservableObject {
                 currentIndex += 1
             }
 
-            if !deletedIDs.isEmpty {
-                onLocalDeleted(deletedIDs)
+            // Hapus sekaligus 1x di akhir sesi agar hanya muncul 1 pop-up konfirmasi iOS
+            if !pendingDeleteIDs.isEmpty {
+                let deletedIDs = await deleteLocalAssetsBatch(localIDs: pendingDeleteIDs)
+                if !deletedIDs.isEmpty {
+                    driveService.markLocalDeleted(forAssetIDs: Set(deletedIDs))
+                    onLocalDeleted(deletedIDs)
+                }
             }
             _ = try? await driveService.fetchAccountAndQuota()
 
@@ -632,16 +622,24 @@ final class DriveUploadQueueManager: ObservableObject {
         return 0
     }
 
-    private func deleteLocalAsset(localID: String) async -> Bool {
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
-        guard let asset = fetched.firstObject else { return false }
+    private func deleteLocalAssetsBatch(localIDs: [String]) async -> [String] {
+        let uniqueIDs = Array(Set(localIDs))
+        guard !uniqueIDs.isEmpty else { return [] }
+
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: uniqueIDs, options: nil)
+        var assets: [PHAsset] = []
+        fetchResult.enumerateObjects { asset, _, _ in
+            assets.append(asset)
+        }
+        guard !assets.isEmpty else { return [] }
+
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+                PHAssetChangeRequest.deleteAssets(assets as NSArray)
             }
-            return true
+            return assets.map { $0.localIdentifier }
         } catch {
-            return false
+            return []
         }
     }
 }
