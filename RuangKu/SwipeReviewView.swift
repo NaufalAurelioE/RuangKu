@@ -15,6 +15,7 @@ private struct SwipeUndoEntry {
 
 struct SwipeReviewView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
     @Binding var filter: MediaFilterState
 
     @State private var sortOrder: SortOrder = .largest
@@ -28,10 +29,12 @@ struct SwipeReviewView: View {
     @State private var errorMessage: String?
 
     private var queue: [MediaItem] {
-        let filtered = library.items.filter {
-            $0.matches(filter) &&
-            !skippedIDs.contains($0.id) &&
-            !library.isHiddenFromReviewLists($0.id)
+        let uploadedIDs = drive.uploadedLocalAssetIDs
+            let filtered = library.items.filter {
+                $0.matches(filter, uploadedIDs: uploadedIDs) &&
+                !skippedIDs.contains($0.id) &&
+                !library.isHiddenFromReviewLists($0.id)
+            }
         }
         switch sortOrder {
         case .largest:
