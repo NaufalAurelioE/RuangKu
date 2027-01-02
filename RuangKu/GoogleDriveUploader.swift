@@ -2,8 +2,9 @@ import Foundation
 import Photos
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 
-struct DriveUploadTarget: Identifiable, Sendable {
+struct DriveUploadTarget: Identifiable, Codable, Sendable {
     var id: String { "\(localAssetID)_\(isCompressedCopy ? "comp" : "orig")" }
     let localAssetID: String
     let filename: String
@@ -50,9 +51,130 @@ struct DriveUploadedFileResult: Sendable {
     let webViewLink: String?
 }
 
+// MARK: - Background URLSession Delegate Coordinator
+
+private final class BackgroundUploadCoordinator: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var receivedData: [Int: Data] = [:]
+    private var progressHandlers: [Int: @Sendable (Int64, Int64) -> Void] = [:]
+    private var continuations: [Int: CheckedContinuation<(Data, HTTPURLResponse?), Error>] = [:]
+    private var activeTasks: [Int: URLSessionTask] = [:]
+
+    lazy var session: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: GoogleDriveUploader.backgroundSessionIdentifier)
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 180
+        config.timeoutIntervalForResource = 60 * 60 * 6 // maks 6 jam per file
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    func performFileUpload(
+        request: URLRequest,
+        fileURL: URL,
+        cancelToken: DriveCancelToken,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> (Data, HTTPURLResponse?) {
+        if cancelToken.isCancelled {
+            throw CancellationError()
+        }
+
+        let task = session.uploadTask(with: request, fromFile: fileURL)
+        let taskID = task.taskIdentifier
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                receivedData[taskID] = Data()
+                progressHandlers[taskID] = onProgress
+                continuations[taskID] = continuation
+                activeTasks[taskID] = task
+                lock.unlock()
+
+                if cancelToken.isCancelled {
+                    task.cancel()
+                } else {
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            cancelTask(taskID: taskID)
+        }
+    }
+
+    func cancelActiveIfNeeded() {
+        lock.lock()
+        let tasks = Array(activeTasks.values)
+        lock.unlock()
+        for t in tasks { t.cancel() }
+    }
+
+    private func cancelTask(taskID: Int) {
+        lock.lock()
+        let task = activeTasks[taskID]
+        lock.unlock()
+        task?.cancel()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        lock.lock()
+        let handler = progressHandlers[task.taskIdentifier]
+        lock.unlock()
+        handler?(totalBytesSent, totalBytesExpectedToSend)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        receivedData[dataTask.taskIdentifier, default: Data()].append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let taskID = task.taskIdentifier
+        lock.lock()
+        let cont = continuations.removeValue(forKey: taskID)
+        let data = receivedData.removeValue(forKey: taskID) ?? Data()
+        progressHandlers.removeValue(forKey: taskID)
+        activeTasks.removeValue(forKey: taskID)
+        lock.unlock()
+
+        guard let cont = cont else { return }
+        if let error = error {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                cont.resume(throwing: CancellationError())
+            } else {
+                cont.resume(throwing: error)
+            }
+            return
+        }
+        cont.resume(returning: (data, task.response as? HTTPURLResponse))
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async {
+            let handler = AppDelegate.backgroundURLCompletionHandler
+            AppDelegate.backgroundURLCompletionHandler = nil
+            handler?()
+        }
+    }
+}
+
 enum GoogleDriveUploader {
-    private static let chunkSize: Int = 8 * 1024 * 1024
-    private static let maxRetriesPerChunk: Int = 3
+    static let backgroundSessionIdentifier = "com.ruangku.app.gdrive.bg"
+    private static let maxRetriesPerFile: Int = 3
+    private static let coordinator = BackgroundUploadCoordinator()
+
+    static func cancelActiveBackgroundTask() {
+        coordinator.cancelActiveIfNeeded()
+    }
 
     static func uploadFileResumable(
         fileURL: URL,
@@ -69,6 +191,7 @@ enum GoogleDriveUploader {
             throw GoogleDriveError.custom("File sementara kosong atau tidak ditemukan.")
         }
 
+        // 1. Inisiasi sesi resumable upload
         let initURL = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,webViewLink")!
         var initReq = URLRequest(url: initURL)
         initReq.httpMethod = "POST"
@@ -95,122 +218,141 @@ enum GoogleDriveUploader {
             throw GoogleDriveError.apiError(initHTTP.statusCode, msg)
         }
 
-        let fileHandle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? fileHandle.close() }
-
+        // 2. Upload file via Background URLSession (streaming langsung dari disk oleh iOS)
         var offset: Int64 = 0
-        var finalResult: DriveUploadedFileResult?
+        var attempt = 0
+        var sliceTempURL: URL?
+        defer {
+            if let sliceURL = sliceTempURL {
+                try? FileManager.default.removeItem(at: sliceURL)
+            }
+        }
 
-        while offset < totalBytes {
+        while attempt < maxRetriesPerFile {
             if cancelToken.isCancelled {
                 throw CancellationError()
             }
+            attempt += 1
 
-            let remaining = totalBytes - offset
-            let readLength = Int(min(Int64(chunkSize), remaining))
+            let uploadSourceURL: URL
+            let rangeHeaderValue: String
+            let uploadLength: Int64
 
-            try fileHandle.seek(toOffset: UInt64(offset))
-            let chunkData: Data = try autoreleasepool {
-                guard let data = try fileHandle.read(upToCount: readLength), !data.isEmpty else {
-                    throw GoogleDriveError.custom("Gagal membaca data file pada posisi \(offset).")
+            if offset == 0 {
+                uploadSourceURL = fileURL
+                uploadLength = totalBytes
+                rangeHeaderValue = "bytes 0-\(totalBytes - 1)/\(totalBytes)"
+            } else {
+                if let prev = sliceTempURL {
+                    try? FileManager.default.removeItem(at: prev)
                 }
-                return data
+                let partialURL = try createRemainingSliceFile(from: fileURL, offset: offset, totalBytes: totalBytes)
+                sliceTempURL = partialURL
+                uploadSourceURL = partialURL
+                uploadLength = totalBytes - offset
+                rangeHeaderValue = "bytes \(offset)-\(totalBytes - 1)/\(totalBytes)"
             }
 
-            let rangeEnd = offset + Int64(chunkData.count) - 1
-            var attempt = 0
-            var chunkDone = false
+            var putReq = URLRequest(url: sessionURL)
+            putReq.httpMethod = "PUT"
+            putReq.setValue("\(uploadLength)", forHTTPHeaderField: "Content-Length")
+            putReq.setValue(rangeHeaderValue, forHTTPHeaderField: "Content-Range")
+            putReq.setValue(mimeType, forHTTPHeaderField: "Content-Type")
 
-            while !chunkDone {
-                if cancelToken.isCancelled {
-                    throw CancellationError()
+            let baseOffset = offset
+            do {
+                let (respData, httpResp) = try await coordinator.performFileUpload(
+                    request: putReq,
+                    fileURL: uploadSourceURL,
+                    cancelToken: cancelToken
+                ) { sent, _ in
+                    onProgress(min(baseOffset + sent, totalBytes), totalBytes)
                 }
-                attempt += 1
 
-                var putReq = URLRequest(url: sessionURL)
-                putReq.httpMethod = "PUT"
-                putReq.timeoutInterval = 180
-                putReq.setValue("\(chunkData.count)", forHTTPHeaderField: "Content-Length")
-                putReq.setValue("bytes \(offset)-\(rangeEnd)/\(totalBytes)", forHTTPHeaderField: "Content-Range")
-                putReq.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+                guard let http = httpResp else {
+                    throw GoogleDriveError.invalidResponse("Respons upload tidak valid")
+                }
 
-                do {
-                    let (respData, resp) = try await URLSession.shared.upload(for: putReq, from: chunkData)
-                    guard let httpResp = resp as? HTTPURLResponse else {
-                        throw GoogleDriveError.invalidResponse("Respons upload tidak valid")
+                if (200...299).contains(http.statusCode) {
+                    let json = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any] ?? [:]
+                    guard let fid = json["id"] as? String else {
+                        throw GoogleDriveError.invalidResponse("ID file Drive tidak dikembalikan")
                     }
-
-                    if httpResp.statusCode == 308 {
-                        if let rangeHeader = httpResp.value(forHTTPHeaderField: "Range"),
-                           let nextOffset = parseNextOffset(from: rangeHeader) {
-                            offset = nextOffset
-                        } else {
-                            offset = rangeEnd + 1
-                        }
-                        onProgress(min(offset, totalBytes), totalBytes)
-                        chunkDone = true
-                    } else if (200...299).contains(httpResp.statusCode) {
-                        let json = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any] ?? [:]
-                        guard let fid = json["id"] as? String else {
-                            throw GoogleDriveError.invalidResponse("ID file Drive tidak dikembalikan")
-                        }
-                        let name = (json["name"] as? String) ?? fileName
-                        let reportedSize = (json["size"] as? String).flatMap { Int64($0) } ?? totalBytes
-                        let link = json["webViewLink"] as? String
-                        if reportedSize != totalBytes {
-                            throw GoogleDriveError.custom("Verifikasi ukuran gagal (\(reportedSize) != \(totalBytes) bytes).")
-                        }
-                        finalResult = DriveUploadedFileResult(
-                            driveFileID: fid,
-                            name: name,
-                            sizeBytes: reportedSize,
-                            webViewLink: link
-                        )
-                        offset = totalBytes
-                        onProgress(totalBytes, totalBytes)
-                        chunkDone = true
-                    } else if httpResp.statusCode >= 500 || httpResp.statusCode == 429 {
-                        if attempt >= maxRetriesPerChunk {
-                            let msg = parseErrorMessage(data: respData, code: httpResp.statusCode)
-                            throw GoogleDriveError.apiError(httpResp.statusCode, msg)
-                        }
-                        try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
-                        if let synced = await queryUploadedOffset(sessionURL: sessionURL, totalBytes: totalBytes) {
-                            offset = synced
-                            if offset > rangeEnd {
-                                onProgress(min(offset, totalBytes), totalBytes)
-                                chunkDone = true
-                            }
-                        }
-                    } else {
-                        let msg = parseErrorMessage(data: respData, code: httpResp.statusCode)
-                        if httpResp.statusCode == 401 { throw GoogleDriveError.tokenExpired }
-                        throw GoogleDriveError.apiError(httpResp.statusCode, msg)
+                    let name = (json["name"] as? String) ?? fileName
+                    let reportedSize = (json["size"] as? String).flatMap { Int64($0) } ?? totalBytes
+                    let link = json["webViewLink"] as? String
+                    if reportedSize != totalBytes {
+                        throw GoogleDriveError.custom("Verifikasi ukuran gagal (\(reportedSize) != \(totalBytes) bytes).")
                     }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch let driveErr as GoogleDriveError {
-                    throw driveErr
-                } catch {
-                    if attempt >= maxRetriesPerChunk {
-                        throw error
+                    onProgress(totalBytes, totalBytes)
+                    return DriveUploadedFileResult(
+                        driveFileID: fid,
+                        name: name,
+                        sizeBytes: reportedSize,
+                        webViewLink: link
+                    )
+                } else if http.statusCode == 308 {
+                    if let rh = http.value(forHTTPHeaderField: "Range"),
+                       let nextOff = parseNextOffset(from: rh),
+                       nextOff < totalBytes {
+                        offset = nextOff
+                        continue
+                    }
+                    throw GoogleDriveError.invalidResponse("Upload terhenti di tengah (308)")
+                } else if http.statusCode >= 500 || http.statusCode == 429 {
+                    if attempt >= maxRetriesPerFile {
+                        let msg = parseErrorMessage(data: respData, code: http.statusCode)
+                        throw GoogleDriveError.apiError(http.statusCode, msg)
                     }
                     try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
-                    if let synced = await queryUploadedOffset(sessionURL: sessionURL, totalBytes: totalBytes) {
+                    if let synced = await queryUploadedOffset(sessionURL: sessionURL, totalBytes: totalBytes), synced < totalBytes {
                         offset = synced
-                        if offset > rangeEnd {
-                            onProgress(min(offset, totalBytes), totalBytes)
-                            chunkDone = true
-                        }
                     }
+                } else {
+                    let msg = parseErrorMessage(data: respData, code: http.statusCode)
+                    if http.statusCode == 401 { throw GoogleDriveError.tokenExpired }
+                    throw GoogleDriveError.apiError(http.statusCode, msg)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let driveErr as GoogleDriveError {
+                throw driveErr
+            } catch {
+                if attempt >= maxRetriesPerFile {
+                    throw error
+                }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+                if let synced = await queryUploadedOffset(sessionURL: sessionURL, totalBytes: totalBytes), synced < totalBytes {
+                    offset = synced
                 }
             }
         }
 
-        guard let result = finalResult else {
-            throw GoogleDriveError.invalidResponse("Upload selesai tanpa hasil file.")
+        throw GoogleDriveError.custom("Upload gagal setelah \(maxRetriesPerFile) kali percobaan.")
+    }
+
+    private static func createRemainingSliceFile(from sourceURL: URL, offset: Int64, totalBytes: Int64) throws -> URL {
+        let sliceURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ruangku_slice_\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: sliceURL.path, contents: nil)
+
+        let reader = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? reader.close() }
+        let writer = try FileHandle(forWritingTo: sliceURL)
+        defer { try? writer.close() }
+
+        try reader.seek(toOffset: UInt64(offset))
+        let bufferSize = 4 * 1024 * 1024
+        var copied: Int64 = offset
+        while copied < totalBytes {
+            let chunk: Data? = try autoreleasepool {
+                try reader.read(upToCount: bufferSize)
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            try writer.write(contentsOf: data)
+            copied += Int64(data.count)
         }
-        return result
+        return sliceURL
     }
 
     private static func queryUploadedOffset(sessionURL: URL, totalBytes: Int64) async -> Int64? {
@@ -243,6 +385,8 @@ enum GoogleDriveUploader {
         return String(data: data, encoding: .utf8) ?? "HTTP \(code)"
     }
 
+    // MARK: - Export dengan Nama Asli Rapi (Tanpa "FullSizeRender")
+
     static func exportOriginalResources(for localAssetID: String, preferredName: String) async throws -> [(url: URL, filename: String, mimeType: String)] {
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localAssetID], options: nil)
         guard let asset = fetched.firstObject else {
@@ -268,19 +412,21 @@ enum GoogleDriveUploader {
 
         var exported: [(url: URL, filename: String, mimeType: String)] = []
         let baseName = (preferredName as NSString).deletingPathExtension
+        let preferredExt = (preferredName as NSString).pathExtension
 
         do {
             for res in selected {
                 let rawName = res.originalFilename
-                let ext = (rawName as NSString).pathExtension.isEmpty
-                    ? defaultExtension(for: res)
-                    : (rawName as NSString).pathExtension.lowercased()
+                let rawExt = (rawName as NSString).pathExtension.lowercased()
+                let ext = rawExt.isEmpty ? defaultExtension(for: res) : rawExt
+
+                // Selalu pakai nama asli (misal IMG_2601.HEIC), bukan FullSizeRender.heic
                 let uploadName: String
-                if selected.count > 1 {
-                    let finalBase = baseName.isEmpty ? (rawName as NSString).deletingPathExtension : baseName
-                    uploadName = "\(finalBase).\(ext)"
+                if !baseName.isEmpty {
+                    let finalExt = (!preferredExt.isEmpty && preferredExt.lowercased() == ext) ? preferredExt : ext
+                    uploadName = "\(baseName).\(finalExt)"
                 } else {
-                    uploadName = rawName.isEmpty ? "\(baseName).\(ext)" : rawName
+                    uploadName = rawName.isEmpty ? "IMG_\(UUID().uuidString.prefix(6)).\(ext)" : rawName
                 }
 
                 let tempURL = FileManager.default.temporaryDirectory
@@ -345,6 +491,8 @@ enum GoogleDriveUploader {
 
 @MainActor
 final class DriveUploadQueueManager: ObservableObject {
+    static let shared = DriveUploadQueueManager()
+
     @Published var isUploading: Bool = false
     @Published var isPaused: Bool = false
     @Published var queueTargets: [DriveUploadTarget] = []
@@ -365,13 +513,9 @@ final class DriveUploadQueueManager: ObservableObject {
 
     private func beginBackgroundGuard() {
         guard backgroundTaskID == .invalid else { return }
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RuangKuDriveUpload") { [weak self] in
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RuangKuDriveQueue") { [weak self] in
             Task { @MainActor in
-                guard let self = self else { return }
-                if self.isUploading && !self.isPaused {
-                    self.isPaused = true
-                }
-                self.endBackgroundGuard()
+                self?.endBackgroundGuard()
             }
         }
     }
@@ -380,6 +524,28 @@ final class DriveUploadQueueManager: ObservableObject {
         guard backgroundTaskID != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTaskID)
         backgroundTaskID = .invalid
+    }
+
+    private func requestNotificationPermissionIfNeeded() {
+        Task {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        }
+    }
+
+    private func postCompletionNotification(completed: Int, failed: Int, totalBytes: Int64, folderName: String) {
+        guard UIApplication.shared.applicationState != .active else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Upload Google Drive Selesai"
+        if failed > 0 {
+            content.body = "\(completed) file (\(SizeFormat.string(totalBytes))) terkirim ke \"\(folderName)\", \(failed) gagal."
+        } else {
+            content.body = "\(completed) file (\(SizeFormat.string(totalBytes))) berhasil dikirim ke \"\(folderName)\"."
+        }
+        content.sound = .default
+
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        let req = UNNotificationRequest(identifier: "ruangku_drive_done_\(UUID().uuidString)", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(req)
     }
 
     func enqueue(
@@ -394,6 +560,7 @@ final class DriveUploadQueueManager: ObservableObject {
             return
         }
 
+        requestNotificationPermissionIfNeeded()
         driveService.settings.lastFolderID = folder.id
         driveService.settings.lastFolderName = folder.name
 
@@ -417,7 +584,6 @@ final class DriveUploadQueueManager: ObservableObject {
         isPaused = false
         isUploading = true
         UIApplication.shared.isIdleTimerDisabled = true
-        beginBackgroundGuard()
 
         runLoop(folder: folder, driveService: driveService, onLocalDeleted: onLocalDeleted)
     }
@@ -426,15 +592,14 @@ final class DriveUploadQueueManager: ObservableObject {
         isPaused.toggle()
         if isPaused {
             UIApplication.shared.isIdleTimerDisabled = false
-            endBackgroundGuard()
         } else if isUploading {
             UIApplication.shared.isIdleTimerDisabled = true
-            beginBackgroundGuard()
         }
     }
 
     func cancelAll() {
         currentCancelToken?.cancel()
+        GoogleDriveUploader.cancelActiveBackgroundTask()
         uploadTask?.cancel()
         isUploading = false
         isPaused = false
@@ -471,6 +636,7 @@ final class DriveUploadQueueManager: ObservableObject {
                 let cancelToken = DriveCancelToken()
                 currentCancelToken = cancelToken
 
+                beginBackgroundGuard()
                 do {
                     let freeLocal = currentDeviceFreeBytes()
                     let bufferBytes = Int64(driveService.settings.safetyBufferGB * 1_000_000_000.0)
@@ -567,6 +733,7 @@ final class DriveUploadQueueManager: ObservableObject {
                             message: "Dibatalkan"
                         )
                     )
+                    endBackgroundGuard()
                     break
                 } catch {
                     driveService.appendRecord(
@@ -589,13 +756,13 @@ final class DriveUploadQueueManager: ObservableObject {
                     )
                     failedCount += 1
                 }
+                endBackgroundGuard()
 
                 currentCancelToken = nil
                 currentIndex += 1
             }
 
-            // Hapus sekaligus 1x di akhir sesi agar hanya muncul 1 pop-up konfirmasi iOS
-            if !pendingDeleteIDs.isEmpty {
+            if !pendingDeleteIDs.isEmpty && UIApplication.shared.applicationState == .active {
                 let deletedIDs = await deleteLocalAssetsBatch(localIDs: pendingDeleteIDs)
                 if !deletedIDs.isEmpty {
                     driveService.markLocalDeleted(forAssetIDs: Set(deletedIDs))
@@ -604,12 +771,18 @@ final class DriveUploadQueueManager: ObservableObject {
             }
             _ = try? await driveService.fetchAccountAndQuota()
 
+            postCompletionNotification(
+                completed: completedCount,
+                failed: failedCount,
+                totalBytes: uploadedTotalBytes,
+                folderName: folder.name
+            )
+
             isUploading = false
             isPaused = false
             currentFileProgress = 0
             currentFilename = ""
             UIApplication.shared.isIdleTimerDisabled = false
-            endBackgroundGuard()
             lastSummaryMessage = "Upload selesai: \(completedCount) berhasil, \(failedCount) gagal."
         }
     }
