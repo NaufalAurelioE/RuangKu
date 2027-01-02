@@ -489,10 +489,17 @@ struct HistoryView: View {
         Task {
             do {
                 let result = try await drive.syncUploadedRecordsWithDrive()
-                if result.removedCount == 0 {
-                    syncAlertMessage = "Semua \(result.checkedCount) file masih aman di Google Drive."
+                if result.removedCount == 0 && result.movedCount == 0 {
+                    syncAlertMessage = "Semua \(result.checkedCount) file & foldernya sudah sinkron dengan Google Drive."
                 } else {
-                    syncAlertMessage = "\(result.removedCount) file tidak lagi ada di Google Drive (terhapus atau di Sampah). Statusnya kembali menjadi Belum di Drive."
+                    var parts: [String] = []
+                    if result.removedCount > 0 {
+                        parts.append("\(result.removedCount) file terhapus di Drive (kembali jadi Belum di Drive)")
+                    }
+                    if result.movedCount > 0 {
+                        parts.append("\(result.movedCount) file foldernya diperbarui")
+                    }
+                    syncAlertMessage = "Sinkronisasi selesai: " + parts.joined(separator: ", ") + "."
                 }
             } catch {
                 syncAlertMessage = "Gagal sinkronisasi: \(error.localizedDescription)"
