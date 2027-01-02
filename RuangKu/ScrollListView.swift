@@ -30,6 +30,14 @@ struct ScrollListView: View {
     @State private var cachedTotalBytes: Int64 = 0
     @State private var visibleIDs: Set<String> = []
 
+    // Slide-to-Select khusus Grid 3 kolom
+    @State private var cellFrames: [String: CGRect] = [:]
+    @State private var isDragSelecting: Bool = false
+    @State private var dragSelectStartID: String?
+    @State private var dragSelectLastID: String?
+    @State private var dragSelectShouldAdd: Bool = true
+    @State private var dragSelectBaseSelection: Set<String> = []
+
     private let topAnchorID = "__RUANGKU_SCROLL_TOP__"
     private let bottomAnchorID = "__RUANGKU_SCROLL_BOTTOM__"
 
@@ -231,12 +239,18 @@ struct ScrollListView: View {
                                     }
                                 }
                                 .padding(.horizontal, 14)
+                                .coordinateSpace(name: "ruangkuGridSpace")
+                                .simultaneousGesture(
+                                    dragSelectGesture,
+                                    including: (isSelecting && displayMode == .grid3) ? .all : .none
+                                )
                             }
 
                             Color.clear
                                 .frame(height: isSelecting && !selectedIDs.isEmpty ? 98 : 24)
                                 .id(bottomAnchorID)
                         }
+                        .scrollDisabled(isDragSelecting)
                     }
                 }
 
@@ -423,8 +437,18 @@ struct ScrollListView: View {
         }
         .buttonStyle(.plain)
         .id(item.id)
+        .onGeometryChange(for: CGRect.self) { geo in
+            geo.frame(in: .named("ruangkuGridSpace"))
+        } action: { newFrame in
+            if displayMode == .grid3 {
+                cellFrames[item.id] = newFrame
+            }
+        }
         .onAppear { visibleIDs.insert(item.id) }
-        .onDisappear { visibleIDs.remove(item.id) }
+        .onDisappear {
+            visibleIDs.remove(item.id)
+            cellFrames.removeValue(forKey: item.id)
+        }
         .contextMenu {
             itemContextMenu(for: item)
         }
@@ -534,6 +558,7 @@ struct ScrollListView: View {
     // MARK: - Actions & Helpers
 
     private func handleItemTap(_ item: MediaItem) {
+        guard !isDragSelecting else { return }
         if isSelecting {
             if selectedIDs.contains(item.id) {
                 selectedIDs.remove(item.id)
@@ -553,6 +578,9 @@ struct ScrollListView: View {
         guard displayMode != newMode else { return }
         let anchor = cachedDisplayed.first(where: { visibleIDs.contains($0.id) })?.id
         displayMode = newMode
+        if newMode != .grid3 {
+            cellFrames.removeAll()
+        }
         if let anchor = anchor {
             DispatchQueue.main.async {
                 proxy.scrollTo(anchor, anchor: .top)
@@ -583,6 +611,70 @@ struct ScrollListView: View {
             selectedIDs.insert(cachedDisplayed[idx].id)
         }
         lastSelectedID = targetID
+    }
+
+    private var dragSelectGesture: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .named("ruangkuGridSpace"))
+            .onChanged { value in
+                guard isSelecting && displayMode == .grid3 else { return }
+                let dx = abs(value.translation.width)
+                let dy = abs(value.translation.height)
+
+                if !isDragSelecting {
+                    // Hanya aktif jika gerakan awal dominan horizontal (scroll atas/bawah tetap normal)
+                    guard dx > 12 && dx > dy * 1.15,
+                          let startID = nearestGridItemID(to: value.startLocation) else {
+                        return
+                    }
+                    isDragSelecting = true
+                    dragSelectStartID = startID
+                    dragSelectLastID = startID
+                    dragSelectBaseSelection = selectedIDs
+                    dragSelectShouldAdd = !selectedIDs.contains(startID)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+
+                guard let startID = dragSelectStartID,
+                      let currentID = nearestGridItemID(to: value.location) else { return }
+
+                if currentID != dragSelectLastID {
+                    dragSelectLastID = currentID
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+
+                guard let i1 = cachedDisplayed.firstIndex(where: { $0.id == startID }),
+                      let i2 = cachedDisplayed.firstIndex(where: { $0.id == currentID }) else { return }
+
+                let low = min(i1, i2)
+                let high = max(i1, i2)
+                var updated = dragSelectBaseSelection
+                for idx in low...high {
+                    let id = cachedDisplayed[idx].id
+                    if dragSelectShouldAdd {
+                        updated.insert(id)
+                    } else {
+                        updated.remove(id)
+                    }
+                }
+                selectedIDs = updated
+                lastSelectedID = currentID
+            }
+            .onEnded { _ in
+                isDragSelecting = false
+                dragSelectStartID = nil
+                dragSelectLastID = nil
+                dragSelectBaseSelection.removeAll()
+            }
+    }
+
+    private func nearestGridItemID(to point: CGPoint) -> String? {
+        if let hit = cellFrames.first(where: { $0.value.contains(point) })?.key {
+            return hit
+        }
+        return cellFrames
+            .map { (id: $0.key, dist: hypot($0.value.midX - point.x, $0.value.midY - point.y)) }
+            .min(by: { $0.dist < $1.dist })
+            .flatMap { $0.dist < 100 ? $0.id : nil }
     }
 
     private func recomputeDisplayed() {
