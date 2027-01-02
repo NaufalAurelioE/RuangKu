@@ -164,6 +164,37 @@ final class GoogleDriveService: ObservableObject {
         saveHistory()
     }
 
+    func markLocalDeleted(forAssetIDs ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for idx in uploadHistory.indices {
+            if ids.contains(uploadHistory[idx].localAssetID) && !uploadHistory[idx].localDeleted {
+                uploadHistory[idx].localDeleted = true
+                changed = true
+            }
+        }
+        if changed {
+            saveHistory()
+        }
+    }
+
+    func deletableUploadedAssets(existingLocalIDs: Set<String>) -> (assetIDs: [String], totalBytes: Int64) {
+        var seen = Set<String>()
+        var ids: [String] = []
+        var total: Int64 = 0
+        for rec in uploadHistory {
+            guard rec.status == .uploaded,
+                  !rec.localDeleted,
+                  !rec.isCompressedCopy,
+                  existingLocalIDs.contains(rec.localAssetID),
+                  !seen.contains(rec.localAssetID) else { continue }
+            seen.insert(rec.localAssetID)
+            ids.append(rec.localAssetID)
+            total += rec.sizeBytes
+        }
+        return (ids, total)
+    }
+
     // MARK: - OAuth 2.0 + PKCE
 
     func signIn() async throws {
