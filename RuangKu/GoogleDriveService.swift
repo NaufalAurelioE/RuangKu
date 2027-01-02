@@ -175,12 +175,43 @@ final class GoogleDriveService: ObservableObject {
         saveHistory()
     }
 
-    func syncUploadedRecordsWithDrive() async throws -> (checkedCount: Int, removedCount: Int) {
+    func syncUploadedRecordsWithDrive() async throws -> (checkedCount: Int, removedCount: Int, movedCount: Int) {
         guard isSignedIn else {
             throw GoogleDriveError.notSignedIn
         }
         let token = try await validAccessToken()
+
+        // 1. Ambil daftar semua folder buatan RuangKu (id -> name)
+        var folderNameByID: [String: String] = [:]
+        var folderPageToken: String? = nil
+        let folderQuery = "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+
+        repeat {
+            var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "spaces", value: "drive"),
+                URLQueryItem(name: "q", value: folderQuery),
+                URLQueryItem(name: "fields", value: "nextPageToken,files(id,name)"),
+                URLQueryItem(name: "pageSize", value: "1000")
+            ]
+            if let pt = folderPageToken, !pt.isEmpty {
+                items.append(URLQueryItem(name: "pageToken", value: pt))
+            }
+            comps.queryItems = items
+
+            let json = try await performJSONRequest(url: comps.url!, method: "GET", token: token)
+            let folders = (json["files"] as? [[String: Any]]) ?? []
+            for f in folders {
+                if let fid = f["id"] as? String, let name = f["name"] as? String {
+                    folderNameByID[fid] = name
+                }
+            }
+            folderPageToken = json["nextPageToken"] as? String
+        } while folderPageToken != nil && !(folderPageToken?.isEmpty ?? true)
+
+        // 2. Ambil semua file aktif beserta parent folder-nya (id + parents)
         var liveFileIDs = Set<String>()
+        var fileParentByID: [String: String] = [:]
         var pageToken: String? = nil
         let query = "mimeType != 'application/vnd.google-apps.folder' and trashed = false"
 
@@ -189,7 +220,7 @@ final class GoogleDriveService: ObservableObject {
             var items: [URLQueryItem] = [
                 URLQueryItem(name: "spaces", value: "drive"),
                 URLQueryItem(name: "q", value: query),
-                URLQueryItem(name: "fields", value: "nextPageToken,files(id)"),
+                URLQueryItem(name: "fields", value: "nextPageToken,files(id,parents)"),
                 URLQueryItem(name: "pageSize", value: "1000")
             ]
             if let pt = pageToken, !pt.isEmpty {
@@ -202,6 +233,9 @@ final class GoogleDriveService: ObservableObject {
             for file in files {
                 if let fid = file["id"] as? String {
                     liveFileIDs.insert(fid)
+                    if let parents = file["parents"] as? [String], let firstParent = parents.first {
+                        fileParentByID[fid] = firstParent
+                    }
                 }
             }
             pageToken = json["nextPageToken"] as? String
@@ -209,20 +243,51 @@ final class GoogleDriveService: ObservableObject {
 
         _ = try? await fetchAccountAndQuota()
 
-        let uploadedRecords = uploadHistory.filter { $0.status == .uploaded && $0.driveFileID != nil }
-        let checkedCount = uploadedRecords.count
-        let missingRecordIDs = Set(
-            uploadedRecords.compactMap { rec -> UUID? in
-                guard let fid = rec.driveFileID else { return nil }
-                return liveFileIDs.contains(fid) ? nil : rec.id
+        // 3. Cek file terhapus + file pindah folder / folder ganti nama
+        var checkedCount = 0
+        var missingRecordIDs = Set<UUID>()
+        var movedCount = 0
+        var unknownParentCache: [String: String] = [:]
+
+        for idx in uploadHistory.indices {
+            guard uploadHistory[idx].status == .uploaded,
+                  let fid = uploadHistory[idx].driveFileID else { continue }
+            checkedCount += 1
+
+            if !liveFileIDs.contains(fid) {
+                missingRecordIDs.insert(uploadHistory[idx].id)
+                continue
             }
-        )
+
+            if let newParentID = fileParentByID[fid] {
+                let resolvedName: String
+                if let known = folderNameByID[newParentID] {
+                    resolvedName = known
+                } else if let cached = unknownParentCache[newParentID] {
+                    resolvedName = cached
+                } else if let meta = try? await getFolderMetadata(id: newParentID) {
+                    resolvedName = meta.name
+                    unknownParentCache[newParentID] = meta.name
+                } else {
+                    resolvedName = "Folder Drive Lain"
+                    unknownParentCache[newParentID] = resolvedName
+                }
+
+                if uploadHistory[idx].folderID != newParentID || uploadHistory[idx].folderName != resolvedName {
+                    uploadHistory[idx].folderID = newParentID
+                    uploadHistory[idx].folderName = resolvedName
+                    movedCount += 1
+                }
+            }
+        }
 
         if !missingRecordIDs.isEmpty {
             uploadHistory.removeAll { missingRecordIDs.contains($0.id) }
+        }
+        if !missingRecordIDs.isEmpty || movedCount > 0 {
             saveHistory()
         }
-        return (checkedCount, missingRecordIDs.count)
+        return (checkedCount, missingRecordIDs.count, movedCount)
     }
 
     func markLocalDeleted(forAssetIDs ids: Set<String>) {
