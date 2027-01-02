@@ -43,13 +43,19 @@ struct ChipFlowLayout: Layout {
 
 struct FiltersSheetView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var drive: GoogleDriveService
     @Binding var filter: MediaFilterState
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: MediaFilterState = MediaFilterState()
 
+    private var uploadedIDs: Set<String> {
+        drive.uploadedLocalAssetIDs
+    }
+
     private var matchingItems: [MediaItem] {
-        library.items.filter { $0.matches(draft) }
+        let ids = uploadedIDs
+        return library.items.filter { $0.matches(draft, uploadedIDs: ids) }
     }
 
     private var matchingBytes: Int64 {
@@ -57,11 +63,12 @@ struct FiltersSheetView: View {
     }
 
     var body: some View {
+        let ids = uploadedIDs
+
         ZStack(alignment: .bottom) {
             Theme.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top Bar
                 HStack {
                     Button {
                         draft.reset()
@@ -98,6 +105,28 @@ struct FiltersSheetView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 22) {
+                        // Status Google Drive
+                        section(title: "Status Google Drive") {
+                            ChipFlowLayout(spacing: 8) {
+                                ForEach(DriveStatusFilter.allCases) { df in
+                                    let count: Int = {
+                                        switch df {
+                                        case .any: return library.items.count
+                                        case .inDrive: return library.items.filter { ids.contains($0.id) }.count
+                                        case .notInDrive: return library.items.filter { !ids.contains($0.id) }.count
+                                        }
+                                    }()
+                                    filterChip(
+                                        title: df.title,
+                                        count: count,
+                                        active: draft.driveStatus == df
+                                    ) {
+                                        draft.driveStatus = df
+                                    }
+                                }
+                            }
+                        }
+
                         // Media type
                         section(title: "Media type") {
                             ChipFlowLayout(spacing: 8) {
@@ -232,7 +261,6 @@ struct FiltersSheetView: View {
                 }
             }
 
-            // Sticky Apply Button
             VStack(spacing: 0) {
                 LinearGradient(
                     colors: [Theme.background.opacity(0), Theme.background],
