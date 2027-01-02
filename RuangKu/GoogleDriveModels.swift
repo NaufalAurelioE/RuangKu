@@ -48,8 +48,8 @@ struct DriveUploadRecord: Identifiable, Codable, Sendable {
     let date: Date
     let localAssetID: String
     let filename: String
-    let folderID: String
-    let folderName: String
+    var folderID: String
+    var folderName: String
     let driveFileID: String?
     let webViewLink: String?
     let sizeBytes: Int64
