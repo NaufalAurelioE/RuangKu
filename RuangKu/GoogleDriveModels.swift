@@ -58,6 +58,66 @@ struct DriveUploadRecord: Identifiable, Codable, Sendable {
     let isLivePhoto: Bool
     var status: DriveUploadStatus
     var message: String?
+    var localDeleted: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, date, localAssetID, filename, folderID, folderName
+        case driveFileID, webViewLink, sizeBytes, isCompressedCopy
+        case isVideo, isLivePhoto, status, message, localDeleted
+    }
+
+    init(
+        id: UUID,
+        date: Date,
+        localAssetID: String,
+        filename: String,
+        folderID: String,
+        folderName: String,
+        driveFileID: String?,
+        webViewLink: String?,
+        sizeBytes: Int64,
+        isCompressedCopy: Bool,
+        isVideo: Bool,
+        isLivePhoto: Bool,
+        status: DriveUploadStatus,
+        message: String?,
+        localDeleted: Bool = false
+    ) {
+        self.id = id
+        self.date = date
+        self.localAssetID = localAssetID
+        self.filename = filename
+        self.folderID = folderID
+        self.folderName = folderName
+        self.driveFileID = driveFileID
+        self.webViewLink = webViewLink
+        self.sizeBytes = sizeBytes
+        self.isCompressedCopy = isCompressedCopy
+        self.isVideo = isVideo
+        self.isLivePhoto = isLivePhoto
+        self.status = status
+        self.message = message
+        self.localDeleted = localDeleted
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        date = try c.decode(Date.self, forKey: .date)
+        localAssetID = try c.decode(String.self, forKey: .localAssetID)
+        filename = try c.decode(String.self, forKey: .filename)
+        folderID = try c.decode(String.self, forKey: .folderID)
+        folderName = try c.decode(String.self, forKey: .folderName)
+        driveFileID = try c.decodeIfPresent(String.self, forKey: .driveFileID)
+        webViewLink = try c.decodeIfPresent(String.self, forKey: .webViewLink)
+        sizeBytes = try c.decode(Int64.self, forKey: .sizeBytes)
+        isCompressedCopy = try c.decodeIfPresent(Bool.self, forKey: .isCompressedCopy) ?? false
+        isVideo = try c.decodeIfPresent(Bool.self, forKey: .isVideo) ?? false
+        isLivePhoto = try c.decodeIfPresent(Bool.self, forKey: .isLivePhoto) ?? false
+        status = try c.decode(DriveUploadStatus.self, forKey: .status)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        localDeleted = try c.decodeIfPresent(Bool.self, forKey: .localDeleted) ?? false
+    }
 }
 
 struct DriveUploadSettings: Codable, Equatable, Sendable {
