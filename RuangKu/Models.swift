@@ -185,6 +185,46 @@ enum ImageResolutionFilter: String, CaseIterable, Identifiable {
     }
 }
 
+enum DriveStatusFilter: String, CaseIterable, Identifiable {
+    case any
+    case notInDrive
+    case inDrive
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .any: return "Semua"
+        case .notInDrive: return "Belum di Drive"
+        case .inDrive: return "Sudah di Drive"
+        }
+    }
+}
+
+enum ScrollDisplayMode: String, CaseIterable, Identifiable {
+    case list
+    case grid2
+    case grid3
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .grid2: return "square.grid.2x2"
+        case .grid3: return "square.grid.3x3"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .list: return "List"
+        case .grid2: return "Grid 2"
+        case .grid3: return "Grid 3"
+        }
+    }
+}
+
 struct MediaFilterState: Equatable {
     var category: MediaCategory = .all
     var codec: CodecFilter = .any
@@ -193,6 +233,7 @@ struct MediaFilterState: Equatable {
     var videoResolution: VideoResolutionFilter = .any
     var imageResolution: ImageResolutionFilter = .any
     var albumID: String? = nil
+    var driveStatus: DriveStatusFilter = .any
 
     var activeFilterCount: Int {
         var count = 0
@@ -203,6 +244,7 @@ struct MediaFilterState: Equatable {
         if videoResolution != .any { count += 1 }
         if imageResolution != .any { count += 1 }
         if albumID != nil { count += 1 }
+        if driveStatus != .any { count += 1 }
         return count
     }
 
@@ -767,6 +809,18 @@ struct MediaItem: Identifiable, Codable, Hashable, Sendable {
         if filter.imageResolution != .any && !matchesImageResolution(filter.imageResolution) { return false }
         if let albumID = filter.albumID, !albumIDs.contains(albumID) { return false }
         return true
+    }
+
+    func matches(_ filter: MediaFilterState, uploadedIDs: Set<String>) -> Bool {
+        guard matches(filter) else { return false }
+        switch filter.driveStatus {
+        case .any:
+            return true
+        case .inDrive:
+            return uploadedIDs.contains(id)
+        case .notInDrive:
+            return !uploadedIDs.contains(id)
+        }
     }
 }
 
